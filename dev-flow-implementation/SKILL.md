@@ -347,7 +347,7 @@ Dev → QA（各 part）の順序と `update-branch`、`mergeable=UNKNOWN` の�
 
 - **結果はファイルで受け取る**: implementer は `{RESULT_FILE}`、レビュアーは `{REVIEW_FILE}` に全文を書き、最終回答は 1 行。オーケストレーターは `check-result.sh` や `jq` で要点だけを読み、別のエージェントにはパスで渡す
 - **通知に文章で応えない**: 待機中・途中経過の通知（`idle_notification` など）で状態が変わっていなければ、何も書かずに次の通知を待つ。人間への報告は、グループの完了・保留・バッチの区切りのときだけ 1〜2 行で書く
-- **自分で実装しない**: worktree のコード・テストの修正、統合検証のテスト実行は implementer に頼む。オーケストレーターが直してよいのは `doc/process/` の記録と state.json だけ
+- **worktree のコードは担当の implementer が直す**: worktree のコード・テストの修正と統合検証のテスト実行は、その worktree の implementer に頼む（同じ worktree を 2 者が同時に書き換えるとぶつかり、テストの出力がオーケストレーターの文脈に溜まるため）。オーケストレーターが直すのは `doc/process/` の記録と state.json
 - **出力を絞る**: `gh` は `--json … -q` で必要な項目だけ、テスト・lint は終了コードと件数の行だけ（`| tail -n 5`）、ファイルは `sed -n` / `grep` で必要な行だけ読む。仕様書・チェックリストを丸ごと Read しない
 - **仕様書の中身を自分で読まない**: implementer・レビュアーに渡す仕様は `group-context.py` でファイルに切り出し、パスだけを渡す（STEP B「担当分の仕様の切り出し」）。オーケストレーターが仕様書・要件定義書を `sed` / `cat` で読むのは、`pending_decisions.md` の判断や Plan Repair で人間に示す箇所を確かめるときだけ（2026-11 の run では、メインに入ったツール出力の 13〜20% が Bash で読んだ仕様書・チェックリストだった）
 - **読んだ手順書を読み直さない**: 各ステージの SKILL.md・reference は、この会話で既に Read していれば読み直さない（2026-11 の run では SKILL.md の読み込みが 2 セッションで 34 回・43 万字あった）。会話の圧縮（compact）の後と `/clear` の後だけ読み直す

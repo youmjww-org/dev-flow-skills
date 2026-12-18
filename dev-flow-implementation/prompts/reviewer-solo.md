@@ -9,7 +9,7 @@
 | `{TEAM}` / `{TEAM_LABEL}` | 区切りのタスクのチーム（`app` / `App` など。両方あれば `app+infra` / `App+Infra`） |
 | `{GROUP_N}` | `seg-{K}` |
 | `{MAIN_DIR}` | メインの作業ディレクトリ |
-| `{GROUP_CONTEXT}` | 「なし（タスク一覧と仕様書の該当節を grep で読む）」 |
+| `{GROUP_CONTEXT}` | 「下の『タスク一覧』（チェックリストの該当行。担当の TC の一覧はここにある）と、テスト定義書の該当 TC の節（`grep -n` で探して読む）」。QA の観点の「TC 網羅」は、このタスク一覧の TC とテストの TC-ID を突き合わせる |
 | 両プロンプトの「対象 worktree: …」の行 | `対象の作業ツリー: {REVIEW_WORKTREE}`（`worktree-dev-…` / `worktree-qa-…` のパスは存在しないので残さない） |
 | `{REVIEW_FILE}` / `{RESULT_FILE}` / `{DIFF_BASE}` / `{BASE_BRANCH}` / `{REVIEW_CHECKLIST}` / `{tech_stack}` | 下と同じ値 |
 | `{SPEC_PATH}`（reviewer-dev.md）と `{SPEC_PATHS}`（このファイル） | state.json にある API 仕様書・インフラ仕様書・モックのパスを並べたもの（無いものは書かない） |
@@ -44,7 +44,8 @@
    - `{TEST_DRIFT}` に、実装のコミットより後でテストの行を消した・書き換えたコミットが並んでいる。1 件ずつ差分を読み、**期待値を実装に合わせて弱めた・変えた**ものは `test/expected-from-impl`（blocker）。テスト定義書どおりに直しただけ（タイプミス・セットアップの誤り）なら指摘しない。完了 JSON の `test_drift` に理由が書かれていれば、その理由が差分と合っているかを見る
    - テスト定義書（`doc/test-spec/`）が区切りの中で変わっていれば、変更が完了 JSON の `doc_issues` に記録されているか。記録が無ければ `test/spec-changed-silently`（blocker）
 4. **期待値の出どころ:** 仕様テストの期待値（件数・文言・形式・エラーコード）を 1 件ずつテスト定義書・API 仕様書と突き合わせる。仕様書に無い値を実装の出力から写したものは `test/expected-from-impl`（blocker）
-5. **書き込み:** 作業ツリーは読み取り専用として扱う（攻撃やミューテーションの再現で一時的に壊したファイルは、直後に `git checkout --` で戻す）。結果は `{REVIEW_FILE}` にだけ書く（codex のときは最終回答の JSON がそのまま結果になる）
+5. **書き込み:** 作業ツリーは読み取り専用として扱う（攻撃やミューテーションの再現で一時的に壊したファイルは、直後に元に戻す）
+6. **出力の方法はここで 1 回だけ決める**（下の 2 つのプロンプトの「最終回答は 1 行だけ」「`{REVIEW_FILE}` に Write する」より優先する）: codex で動いているなら、JSON を最終回答として返す（ファイルには書かない）。Claude のサブエージェントなら、JSON を `{REVIEW_FILE}` に Write し、最終回答は 1 行（`status` と件数）だけにする
 
 再レビューでは、前回の `{REVIEW_FILE}` のパス（`{PREV_REVIEW_FILE}`）・`{PREV_REVIEWED_COMMIT}`・完了 JSON の `review_responses` が渡される。見るのは前回の blocker / major が解消したかと、`git diff {PREV_REVIEWED_COMMIT}..HEAD` に新しい問題が無いかだけ（下のプロンプトの「再レビューのとき」と同じ）。
 

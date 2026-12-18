@@ -126,6 +126,9 @@ assert_contains "理由を出す" "$out" "揃っていない"
 export FAKE_CODEX_REPLY='{"findings":[]}'
 job="$("$REVIEW" start whole "$repo" "$WORK/prompt.md" "$WORK/out/whole-bad2.json")"
 out="$("$REVIEW" wait "$job" 30)"; assert_eq "findings だけで chunk・読んだ量・棚卸しが無ければ 4" "$?" 4
+export FAKE_CODEX_REPLY='{"chunk":1.5,"files_read":1,"lines_read":1,"summary":"s","findings":[],"design_notes":[],"inventory":{}}'
+job="$("$REVIEW" start whole "$repo" "$WORK/prompt.md" "$WORK/out/whole-bad3.json")"
+out="$("$REVIEW" wait "$job" 30)"; assert_eq "chunk が整数でない・棚卸しの分類が無ければ 4" "$?" 4
 
 echo "== 失敗"
 export FAKE_CODEX_REPLY='{"reviewer":"x","status":"approved","findings":[],"checked_rules":[],"uncertainty_verdicts":[]}'

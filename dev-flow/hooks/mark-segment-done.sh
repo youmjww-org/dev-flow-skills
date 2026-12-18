@@ -13,7 +13,9 @@
 #      （失敗しても止めない。警告だけ出す）
 #   4. 上記のファイルだけを 1 コミット（--no-commit で抑止。ほかにステージ済みの変更があっても混ぜない）
 #
-# 冪等: seg-K が completed_segments にあれば何も変えずに 0 で終わる。
+# 冪等: seg-K がコミット済みの state.json（HEAD）の completed_segments にあれば何も変えずに 0 で終わる。
+#       作業ツリーの state.json にだけあれば（前回のコミットが失敗した）、コミットだけをやり直す。
+# 照合: K は state.json の segment（今の区切り）と一致し、segment_tasks があればタスクはその中にあること。
 # 1 と 2 は両方の新しい中身を作ってから置き換える（片方だけ更新された状態を残さない）。
 # プロジェクトルートは CLAUDE_PROJECT_DIR かカレント。
 set -u
@@ -39,14 +41,35 @@ CHECKLIST="$PROJECT_DIR/doc/process/task_checklist.md"
 [ -f "$STATE" ] || { echo "$STATE がありません" >&2; exit 1; }
 state_valid || { echo "state.json が不正な JSON です" >&2; exit 1; }
 
-if [ "$(jq -r --arg s "seg-$K" '(.implementation_progress.completed_segments // []) | index($s) != null' "$STATE")" = true ]; then
-  echo "区切り $K は完了済み（何も変更しません）"
-  exit 0
+HAS_SEG='(.implementation_progress.completed_segments // []) | index($s) != null'
+DONE_IN_TREE="$(jq -r --arg s "seg-$K" "$HAS_SEG" "$STATE")"
+DONE_IN_HEAD="$(cd "$PROJECT_DIR" && git show HEAD:doc/process/state.json 2>/dev/null | jq -r --arg s "seg-$K" "$HAS_SEG" 2>/dev/null)"
+SKIP_UPDATE=false
+if [ "$DONE_IN_TREE" = true ]; then
+  if [ "$DONE_IN_HEAD" = true ] || [ "$COMMIT" = false ]; then
+    echo "区切り $K は完了済み（何も変更しません）"
+    exit 0
+  fi
+  SKIP_UPDATE=true   # 前回は更新まで済んでコミットで失敗した。コミットだけやり直す
 fi
 PROFILE="$(state_get '.profile')"
 [ "$PROFILE" = solo ] || { echo "state.json の profile が solo ではありません（${PROFILE:-未設定}）。グループの完了は mark-group-done.sh を使ってください" >&2; exit 1; }
+if [ "$SKIP_UPDATE" = false ]; then
+  CUR_SEG="$(state_get '.implementation_progress.segment // empty')"
+  if [ -n "$CUR_SEG" ] && [ "$CUR_SEG" != "$K" ]; then
+    echo "区切り $K は今の区切り（segment=${CUR_SEG}）と違います。state.json の segment を確かめてください" >&2; exit 1
+  fi
+  NOT_IN_SEG="$(jq -r --arg csv "$TASKS_CSV" '
+    (.implementation_progress.segment_tasks // null) as $st
+    | if $st == null then "" else ($csv | split(",") | map(select(. != "" and (. as $t | $st | index($t) | not))) | join(",")) end' "$STATE")"
+  if [ -n "$NOT_IN_SEG" ]; then
+    echo "segment_tasks に無いタスク: ${NOT_IN_SEG}（この区切りで実装したタスクだけを渡してください）" >&2; exit 1
+  fi
+fi
 
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+CHANGED=0; LAST_TASK="${TASKS_CSV##*,}"
+if [ "$SKIP_UPDATE" = false ]; then
 
 # ---- 1: チェックリスト（新しい中身を作るだけ） ----
 OUT="$(python3 - "$CHECKLIST" "$TASKS_CSV" "$WORK/checklist" <<'PY'
@@ -89,10 +112,11 @@ jq --arg s "seg-$K" --argjson k "$K" --arg last "$LAST_TASK" --argjson prs "$PR_
   | if ($prs | length) > 0 then .implementation_progress.pr_numbers[$s] = $prs else . end
 ' "$STATE" > "$WORK/state" || { echo "state.json の更新内容を作れませんでした" >&2; exit 1; }
 
-# ---- 1, 2 を置き換える ----
+# ---- 1, 2 を置き換える（state.json を後にする。途中で失敗しても、再実行で完了済みと誤判定しない） ----
 cp "$WORK/checklist" "$CHECKLIST" && cp "$WORK/state" "$STATE" \
-  || { echo "チェックリスト・state.json の書き込みに失敗（git diff で確かめてください）" >&2; exit 1; }
+  || { echo "チェックリスト・state.json の書き込みに失敗（git diff で確かめ、同じ引数で再実行してください）" >&2; exit 1; }
 log_flow "event=segment_done segment=seg-$K last_task=$LAST_TASK checklist_updated=$CHANGED${PRS:+ prs=$(IFS=,; echo "${PRS[*]}")}"
+fi
 
 # ---- 3: 台帳（警告は成功したときも見せる） ----
 if python3 "$(dirname "$0")/group-ledger.py" "$K" --segment --root "$PROJECT_DIR" >/dev/null 2>"$WORK/ledger.err"; then

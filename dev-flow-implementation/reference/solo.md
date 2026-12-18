@@ -85,16 +85,17 @@ solo の consistency は、グループと `depends_on` の代わりに、順序
 
 **state.json とチェックリストは区切りのコミットに入れない。** solo はメインの作業ディレクトリで区切りのブランチに乗ったまま state.json を書き換えるので、それらは未コミットの変更のまま持ち歩き、ベースブランチの上で `mark-segment-done.sh` がまとめてコミットする。タスクのコミットは `git add <ファイル>` でファイルを指定する（`git add -A` / `git commit -a` を使わない）。
 
-**タスクを取り消すとき**（2-e・2-f・再開時の `task_start`）は、`doc/process/` の未コミットの変更を残したまま戻す:
+**タスクを始めるときは、`doc/process/` の外に未コミットの変更が無いこと**（`git status --porcelain -- . ':!doc/process'` が空）を確かめてから `task_start` を書く。前のタスクの変更が残っていれば、先にコミットするか捨てる。こうしておくと、取り消しで消えるのはそのタスクの変更だけになる。
+
+**タスクを取り消すとき**（2-e・2-f・再開時の `task_start`）は、`doc/process/` の中身（未コミットの state.json など）を一時ディレクトリに写してから戻し、書き戻す。1 行で実行し、どこかで失敗したら先へ進まない（`task_start` も消さない。写した先のパスを人間に伝える）:
 
 ```bash
-git checkout -- . ':!doc/process' && git clean -fd -- . ':!doc/process'   # タスクの書きかけを捨てる
-git reset --keep {task_start}                                              # タスクのコミットを取り消す（state.json の変更は残る）
+KEEP="$(mktemp -d)" && cp -a doc/process/. "$KEEP"/ && git reset -q --hard {task_start} && git clean -fdq -- . ':!doc/process' && cp -a "$KEEP"/. doc/process/ && rm -rf "$KEEP"
 ```
 
-`git reset --hard` は state.json の書き換えまで消すので使わない。
+`git stash push -- doc/process` は使わない（ステージ済みのほかの変更まで退避して、`pop` でコンフリクトする）。`git reset --hard` だけだと state.json の書き換えが消える。成功したら `git status --porcelain -- . ':!doc/process'` が空であることを確かめる。
 
-**残りのタスク**は「`[x]` でなく、`segment_tasks` にも `parked_tasks` にも無いタスク」。`last_task` は記録のためだけにあり、どこから続けるかの判断には使わない（保留を飛ばして先のタスクを終えることがあるため）。
+**残りのタスク**は「`[x]` でなく、`segment_tasks` にも `parked_tasks` にも無いタスク」。そのうち、依存先（タスク文の SC-NN・前提の機能・インフラ）が保留中のタスクに当たらないものが**実行できるタスク**。`last_task` は記録のためだけにあり、どこから続けるかの判断には使わない（保留を飛ばして先のタスクを終えることがあるため）。
 
 ## 区切りのループ
 
@@ -111,6 +112,8 @@ while 未完了のタスクがある:
 
 ```bash
 git switch {base_branch} && git pull --ff-only
+git push origin {base_branch}   # 前の区切りの完了コミットが送れていなければ送る（中断からの再開を含む）
+git rev-list --count origin/{base_branch}..{base_branch}   # 0 であること（0 でなければ次の PR の差分に混ざるので、原因を直す）
 git switch -c dev/seg-{K}
 git rev-parse HEAD   # これを diff_base に書く
 ```
@@ -119,7 +122,7 @@ git rev-parse HEAD   # これを diff_base に書く
 
 ### 2. タスクを 1 つずつ処理する
 
-残りのタスク（「事前準備」の定義）のうち、いちばん上のものを取る。依存先のタスクが保留中なら、そのタスクも飛ばす。取ったら `task_start` に今の HEAD（`git rev-parse HEAD`）を書く。仕様は、タスクに書かれた ID と節番号を `grep -n` で探して必要な行だけ読む（仕様書・要件定義書を丸ごと Read しない。読んだ節は会話に残るので、同じ節を読み直さない）。
+実行できるタスク（「事前準備」の定義）のうち、いちばん上のものを取る。取ったら `task_start` に今の HEAD（`git rev-parse HEAD`）を書く。仕様は、タスクに書かれた ID と節番号を `grep -n` で探して必要な行だけ読む（仕様書・要件定義書を丸ごと Read しない。読んだ節は会話に残るので、同じ節を読み直さない）。
 
 **a. 既存コードの確認（`mode = "incremental"`）**: `prompts/dev.md` の手順 0 と `prompts/qa.md` の手順 0 に従う。
 
@@ -144,7 +147,9 @@ TC が無いタスク（共通部品・基盤・リファクタ）は b を飛�
 - テストがテスト定義書を読み違えていた（タイプミス・セットアップの誤り・TC と違う入力）ときだけテストを直す。**別のコミット**にし、件名を `test: TC-NNN のテストの誤りを直す（テスト定義書どおり）` とし、理由を区切りの完了 JSON の `test_drift` に書く
 - テスト定義書そのものが誤っている・曖昧なときは、テスト定義書もテストも変えない。`doc/process/doc_issues.md` に記録し（`reference/doc-issues.md`）、仮の解釈を `pending_decisions.md` に積んで進める
 
-**e. 人間の判断が要るとき**: SKILL.md と同じく、その場では聞かない。仮に決めて `pending_decisions.md` に積み（`reference/pending-decisions.md`）、仮の決めで進められるならそのまま続ける。進められない（仮に決めると作り直しになる）ときは、そのタスクを `parked_tasks` に入れ、そのタスクを「タスクを取り消すとき」の手順で取り消して（区切りに未完了のコミットを残さない）、次の残りのタスクへ進む。**残りのタスクが無くなったのに保留が残っているとき**は、区切りを仕上げてから（区切りにタスクがあれば）まとめて聞き、回答を反映して `parked_tasks` から外す。保留が 1 つでも残っている間は test に進まない。
+**e. 人間の判断が要るとき**: SKILL.md と同じく、その場では聞かない。仮に決めて `pending_decisions.md` に積み（`reference/pending-decisions.md`）、仮の決めで進められるならそのまま続ける。進められない（仮に決めると作り直しになる）ときは、そのタスクを `parked_tasks` に入れ、そのタスクを「タスクを取り消すとき」の手順で取り消して（区切りに未完了のコミットを残さない）、次の実行できるタスクへ進む。**実行できるタスクが無くなったのに保留が残っているとき**（保留に依存するタスクだけが残ったときも）は、区切りを仕上げてから（区切りにタスクがあれば）まとめて聞き、回答を反映して `parked_tasks` から外す。保留が 1 つでも残っている間は test に進まない。
+
+**実装にインフラの apply の結果が要るとき**（apply して初めて決まる ARN・エンドポイントなどを、アプリのコードや設定に書く必要がある）: 区切りの PR は `feature/*` にマージするだけで apply されないので、待っても揃わない。値を設定（環境変数・パラメータストア）から読む形にできるならそうして進め、実際の値は「手動 QA タスク」に書く。それができないなら、そのタスクを上の手順で保留にし、「インフラを apply して値を教えてほしい」を `pending_decisions.md` に積む。
 
 **f. 計画の誤りに気付いたとき**（チェックリストのタスクでは要件・仕様を満たせない）: 今のタスクを「タスクを取り消すとき」の手順で取り消し、下の「Plan Repair」へ。
 
@@ -171,8 +176,8 @@ TC が無いタスク（共通部品・基盤・リファクタ）は b を飛�
 
 1. **全体のテスト・lint・型検査**をメインの作業ディレクトリで実行する（2-c-2 と同じく、終了コードと末尾だけを読む）。落ちていれば直す（2-d のとおり、まず実装を直す）
 2. **カバレッジとミューテーション確認**: `prompts/dev.md` の手順 3 の分岐カバレッジ（変更した関数）と、手順 1 のミューテーション確認（規約 `testing.md`）を、この区切りの差分全体に対して行う（ミューテーションは影響の大きい分岐を最大 5 件）。生き残った変異はテストを強化する
-3. **テストの書き換えの洗い出し**: `${CLAUDE_SKILL_DIR}/scripts/test-drift.sh {diff_base}` を実行する（Read した SKILL.md の中では `CLAUDE_SKILL_DIR` は `dev-flow-implementation` のディレクトリ）。`DRIFT` の行が 2-d の理由つきのもの（と、`status: modified` の TC の期待値の更新）だけであることを確かめる。理由の無い書き換えがあれば、テスト定義書どおりに戻すか、理由を書く。`SPEC`（テスト定義書の変更）は `doc_issues` に記録が無ければ戻す。`ORDER` / `MIXED` が出たら、そのタスクのテストを先にコミットし直す（順序が守られていない記録をそのままレビューに出さない）
-4. **セルフレビュー**: `prompts/dev.md` の手順 4.8 と `prompts/qa.md` の手順 4.8 の観点で、`git diff {diff_base}...HEAD` を自分で確かめて直す
+3. **テストの書き換えの洗い出し**: `${CLAUDE_SKILL_DIR}/scripts/test-drift.sh {diff_base} --checklist doc/process/task_checklist.md` を実行する（終了コード 2 は走査の失敗なので、原因を直すまで先へ進まない）（Read した SKILL.md の中では `CLAUDE_SKILL_DIR` は `dev-flow-implementation` のディレクトリ）。`DRIFT` の行が 2-d の理由つきのもの（と、`status: modified` の TC の期待値の更新）だけであることを確かめる。理由の無い書き換えがあれば、テスト定義書どおりに戻すか、理由を書く。`SPEC`（テスト定義書の変更）は `doc_issues` に記録が無ければ戻す。`ORDER` / `MIXED` が出たら、そのタスクのテストを先にコミットし直す（順序が守られていない記録をそのままレビューに出さない）
+4. **セルフレビュー**: `prompts/dev.md` の手順 4.8 と `prompts/qa.md` の手順 4.8 の観点で、`git diff {diff_base}...HEAD` を自分で確かめて直す。直したらコミットする（`fix: セルフレビューの指摘を直す` に `Task:` を付けない）。直した後は 1〜3 をやり直す
 5. **完了 JSON** を `doc/process/results/seg-{K}.json` に書く（レビュアーと台帳が読む。`test_first` はタスクごとの、テストを先にコミットしたときの記録）:
 
 ```json
@@ -196,13 +201,15 @@ TC が無いタスク（共通部品・基盤・リファクタ）は b を飛�
 }
 ```
 
+6. **コミット漏れの確認**: `git status --porcelain -- . ':!doc/process'` が空であること。テスト・洗い出し・レビュー・push はすべて同じ HEAD を相手にするので、未コミットの修正を残したままレビューに進まない
+
 ### 5. レビュー（区切りごとに 1 回、修正は最大 3 回）
 
 1. レビュー用の作業ツリーを切り出す: `${CLAUDE_SKILL_DIR}/scripts/ensure-worktree.sh int {app|infra} seg-{K}`（メインの作業ディレクトリが `dev/seg-{K}` にいる状態で実行する。今の HEAD から毎回作り直し、依存物もコピーする。`{app|infra}` は区切りのタスクに `[App]` があれば `app`）。出力の最後の行が `{REVIEW_WORKTREE}`。codex の `wait` は、レビュアーが作業ツリーに残した変更を元に戻す。メインの作業ディレクトリで直接動かすと、待っている間に自分が書いたファイルまで戻されるので、必ず切り出したツリーで動かす
 2. プロンプトを組み立てる: `prompts/reviewer-solo.md` の説明どおりに、reviewer-solo・reviewer-dev・reviewer-qa を置換して連結し、`doc/process/reviews/prompts/seg-{K}-r{R}.md` に Write する。`{TEST_DRIFT}` には 4-3 の出力をそのまま入れ、`{REVIEW_CHECKLIST}` は SKILL.md「プロンプトへの注入」の 1 と同じものを入れる
 3. 動かす: エンジンの選び方・起動・待ち方・失敗したときは `dev-flow/reference/codex-review.md`（種別 `impl`、cwd は `{REVIEW_WORKTREE}`、出力は `doc/process/reviews/seg-{K}-r{R}.json`）。codex が使えない、または `reviewer_engine` が `claude` のときだけ、同じプロンプトで `Agent(model="opus", name="solo-reviewer-seg-{K}")` を 1 つ起動する
 4. 要点だけを読む: `jq -c '{status, n: (.findings | group_by(.severity) | map({(.[0].severity): length}) | add), needs_human: [.uncertainty_verdicts[]? | select(.verdict == "needs_human") | .point]}' doc/process/reviews/seg-{K}-r{R}.json`
-5. `changes_requested` なら、指摘の全件を Read して blocker / major をすべて直し、指摘ごとに「どう直したか / 直さなかった理由」を完了 JSON の `result.review_responses` に書く。直したら 4-1〜4-3 をやり直し、1 に戻って再レビューする（`{PREV_REVIEW_FILE}` と `{PREV_REVIEWED_COMMIT}` を渡す）
+5. `changes_requested` なら、指摘の全件を Read して blocker / major をすべて直してコミットし（`fix: レビュー指摘を直す（seg-{K} r{R}）`）、指摘ごとに「どう直したか / 直さなかった理由」を完了 JSON の `result.review_responses` に書く。直したら 4-1〜4-3 と 4-6 をやり直し、1 に戻って再レビューする（`{PREV_REVIEW_FILE}` と `{PREV_REVIEWED_COMMIT}` を渡す）
    - 2 回目以降の `changes_requested` では、SKILL.md STEP D の「もぐら叩きの検知」（`repeat-bypass.sh`）を行い、当たれば方式を見直す
    - 「グループの範囲で直せない指摘」（SKILL.md STEP D の表）は同じ扱い（「グループ」は「区切り」と読む）
    - `uncertainty_verdicts` の `needs_human` は `pending_decisions.md` に積み、仮の案で進める
@@ -237,7 +244,7 @@ SKILL.md STEP G のとおり（doc_issues はその場で聞かない・自動�
 区切りの PR がマージされずに閉じられていたら（`CLOSED`）、`pending_decisions.md` に積んで人間に聞く（「作り直す / 取り下げる」）。
 
 - **作り直す**: 指摘があればブランチで直し、新しい PR を作る。`pr_numbers["seg-{K}"]` を新しい番号に置き換え、古い番号は `closed_prs`（`[{"segment": "seg-K", "pr": 31, "reason": "…"}]`）に移す（再開時の表示と「全タスク完了後」の確認は `pr_numbers` だけを見るので、古い番号を残すとマージ待ちのままになる）
-- **取り下げる**: `pr_numbers` から `seg-{K}` を消して `closed_prs` に移し、リモートのブランチを消す。区切りのタスクは `[ ]` のまま残るので、計画から外すなら Plan Repair、やり直すなら次の区切りで改めて実装する
+- **取り下げる**: `pr_numbers` から `seg-{K}` を消して `closed_prs` に移す。ベースブランチに戻り（`git switch {base_branch}`）、ローカルとリモートの `dev/seg-{K}` を消し、`segment_branch` / `diff_base` / `segment_tasks` / `task_start` を消して `segment` を 1 増やす（同じ番号を使い回すと、前のレビューと完了 JSON が混ざる）。区切りのタスクは `[ ]` のまま残るので、計画から外すなら Plan Repair、やり直すなら次の区切りで改めて実装する
 
 ## 文脈
 

@@ -176,7 +176,7 @@ jq -e '[.. | strings | select(test("dev-flow/hooks/"))] | length > 0' "$HOME/.cl
 
 ### STEP 1.5: 変更種別と開発モードの判定
 
-`--from` 指定時、または state.json の `next_stage` が `completed` 以外（進行中）のときは飛ばす。ただし `--profile=` / `--reviewer=` が明示されていて state.json と違えば `profile` / `reviewer_engine` だけ書き換える。ただし `solo` と `quality` / `cost` の間の切り替えで、`--from` が無く `next_stage` が `implementation` か `plan_repair` のとき（チェックリストの形が違う。solo はグループが無い）は書き換えず、「solo との切り替えはチェックリストを作り直す必要があります。`/dev-flow --profile=… --from=consistency` で再実行してください」と伝えて終える。
+`--from` 指定時、または state.json の `next_stage` が `completed` 以外（進行中）のときは飛ばす。ただし `--profile=` / `--reviewer=` が明示されていて state.json と違えば `profile` / `reviewer_engine` だけ書き換える。ただし `solo` と `quality` / `cost` の間の切り替え（チェックリストと進捗の形が違う。solo はグループが無い）は、`--from` が `requirements` / `spec` / `consistency` のときだけ受け付ける。それ以外（`--from` が無く `next_stage` が `implementation` 以降、または `--from=implementation` 以降）は書き換えず、「solo との切り替えはチェックリストを作り直す必要があります。`/dev-flow --profile=… --from=consistency` で再実行してください」と伝えて終える。
 
 1. 「実装コードの有無」が `0` → `kind = "feature"`, `mode = "full"`（KIND が `feature` 以外なら「実装コードが無いので feature として扱う」と伝える）
 2. `1` 以上のとき：
@@ -196,7 +196,7 @@ jq -e '[.. | strings | select(test("dev-flow/hooks/"))] | length > 0' "$HOME/.cl
 
 1. state.json が無ければ AskUserQuestion でエラー報告（error-handling.md）
 2. `next_stage` に `--from` の値を Edit で書く（他は触らない。hook が `task_checklist.md` を巻き戻す）
-3. `implementation_progress` が残ったまま `implementation` より前に戻すなら、worktree と未マージ PR が残ることを伝えて続けるか確かめる。`--profile=` で solo と quality / cost を切り替えるとき（進捗の形が違う）は、未マージの PR を閉じるか人間がマージするまで待つかを確かめ、マージ済みの PR 番号を `harness.previous_prs` に写してから `implementation_progress` を消す（チェックリストは consistency が新しい形で作り直す）
+3. `implementation_progress` が残ったまま `implementation` より前に戻すなら、worktree と未マージ PR が残ることを伝えて続けるか確かめる。`--profile=` で solo と quality / cost を切り替えるとき（進捗の形が違う）は、次の順に片付けてから `implementation_progress` を消す（チェックリストは consistency が新しい形で作り直す）: (1) 未マージの PR を閉じるか人間のマージを待つかを確かめる (2) `git switch {implementation_progress.base_branch}` でベースブランチに戻る（区切りやグループのブランチの上で consistency を始めると、未レビューの変更が次のベースに入る） (3) 未マージのブランチと worktree（`git worktree list`）を消す (4) マージ済みの PR 番号を `harness.previous_prs` に写す
 
 「task_checklist.md のステージ進捗」を人間に表示する。
 

@@ -558,12 +558,29 @@ assert_eq "  区切り番号は戻らない" "$(jq -c .implementation_progress.s
 assert_contains "  完了済みと伝える" "$out" "区切り 1 は完了済み"
 out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 1 T-01,T-02 31 2>&1)"; rc=$?
 assert_eq "  コミットありの再実行も 0（空コミットで失敗しない）" "$rc" "0"
-# 区切り 3 の途中で区切り 2 を後から完了しても、区切り 3 の途中のフィールドは消さない
-write_state "$dir" implementation '.harness.started_at = "2026-11-01T00:00:00Z" | .profile = "solo" | .implementation_progress = {segment: 3, segment_branch: "dev/seg-3", diff_base: "def", segment_tasks: ["T-10"], completed_segments: ["seg-1"], last_task: "T-02", pr_numbers: {"seg-1": [31]}}'
+# 今の区切り（segment）と違う番号・この区切りで実装していないタスクは受け付けない
+write_state "$dir" implementation '.harness.started_at = "2026-11-01T00:00:00Z" | .profile = "solo" | .implementation_progress = {segment: 3, segment_branch: "dev/seg-3", diff_base: "def", segment_tasks: ["T-03"], completed_segments: ["seg-1"], last_task: "T-02", pr_numbers: {"seg-1": [31]}}'
+(cd "$dir" && git add -A && git commit -qm "区切り 3 の途中")
+before="$(cat "$dir/doc/process/state.json")"
+out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 4 T-03 2>&1)"; rc=$?
+assert_eq "今の区切りと違う番号は失敗" "$rc" "1"
+assert_contains "  理由を表示" "$out" "今の区切り（segment=3）と違います"
+out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 3 T-03,T-10 2>&1)"; rc=$?
+assert_eq "segment_tasks に無いタスクは失敗" "$rc" "1"
+assert_contains "  理由を表示" "$out" "segment_tasks に無いタスク: T-10"
+assert_eq "  失敗したら state.json を変えない" "$(cat "$dir/doc/process/state.json")" "$before"
+# コミットに失敗したら、再実行でコミットだけやり直す（完了済みと誤判定しない）
 echo "unrelated" > "$dir/other.txt" && (cd "$dir" && git add other.txt)
-out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 2 T-03 32 2>&1)"; rc=$?
-assert_eq "前の区切りを後から完了" "$rc" "0"
-assert_eq "  今の区切りの番号と途中のフィールドは残す" "$(jq -c '.implementation_progress | [.segment, .segment_branch, .diff_base, .segment_tasks]' "$dir/doc/process/state.json")" '[3,"dev/seg-3","def",["T-10"]]'
+printf '#!/bin/sh\nexit 1\n' > "$dir/.git/hooks/pre-commit" && chmod +x "$dir/.git/hooks/pre-commit"
+out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 3 T-03 32 2>&1)"; rc=$?
+assert_eq "コミットに失敗したら 1" "$rc" "1"
+rm -f "$dir/.git/hooks/pre-commit"
+out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 3 T-03 32 2>&1)"; rc=$?
+assert_eq "  再実行で成功" "$rc" "0"
+assert_not_contains "  完了済みとは言わない" "$out" "完了済み"
+assert_contains "  コミットされる" "$(cd "$dir" && git log --oneline -1)" "区切り 3 完了（T-03、PR #32）"
+assert_contains "  チェックリストの更新もコミットに入る" "$(cd "$dir" && git show HEAD -- doc/process/task_checklist.md)" "+- [x] T-03 [Infra] バケット"
+assert_eq "  区切りの番号が進み、途中のフィールドは消える" "$(jq -c '.implementation_progress | [.segment, has("segment_branch"), has("segment_tasks")]' "$dir/doc/process/state.json")" '[4,false,false]'
 assert_not_contains "  ステージ済みのほかの変更をコミットに混ぜない" "$(cd "$dir" && git show --name-only --format= HEAD)" "other.txt"
 assert_contains "  ほかの変更はステージ済みのまま" "$(cd "$dir" && git diff --cached --name-only)" "other.txt"
 (cd "$dir" && git reset -q other.txt)
@@ -627,6 +644,13 @@ assert_contains "テストのコミットが実装より後なら ORDER" "$out" 
 assert_contains "  タスク ID を出す" "$(printf '%s\n' "$out" | grep '^ORDER')" "T-02"
 assert_contains "テストのコミットに実装が混ざれば MIXED" "$(printf '%s\n' "$out" | grep '^MIXED')" "app/leak.py"
 assert_contains "件数" "$out" "summary: drift 2 order 2"
+printf -- '- [ ] T-01 [App] f（REQ-001 / TC-001）\n- [ ] T-02 [App] POST /h（REQ-002 / TC-003）\n- [ ] T-03 [App] 基盤\n' > "$dir/checklist.md"
+out="$(cd "$dir" && bash "$DRIFT" "$base" --checklist "$dir/checklist.md" 2>&1)"
+assert_contains "--checklist: TC があるのに実装より前にテストのコミットが無いタスクを出す" "$out" "T-02 TC があるのに、実装より前にテストだけのコミットが無い"
+assert_not_contains "  テストを先にコミットしたタスクは出さない" "$out" "T-01 TC があるのに"
+assert_contains "  件数" "$out" "summary: drift 2 order 3"
+out="$(cd "$dir" && bash "$DRIFT" "$base" --checklist "$dir/no-such.md" 2>&1)"; rc=$?
+assert_eq "  チェックリストが無ければ 2" "$rc" "2"
 out="$(cd "$dir" && bash "$DRIFT" "$(cd "$dir" && git rev-parse HEAD~4)" "$(cd "$dir" && git rev-parse HEAD~2)" 2>&1)"
 assert_contains "範囲に Implements が無ければ DRIFT は出ない（SPEC は出る）" "$out" "summary: drift 1 order 0"
 out="$(cd "$dir" && bash "$DRIFT" no-such-ref 2>&1)"; rc=$?
@@ -650,6 +674,22 @@ dir2="$(new_project)"
 )
 out="$(cd "$dir2" && bash "$DRIFT" "$(cd "$dir2" && git rev-list --max-parents=0 HEAD)" 2>&1)"
 assert_contains "最初の実装のコミットでの書き換えも DRIFT" "$out" "DRIFT"
+(
+  cd "$dir2"
+  mkdir -p doc/test-spec
+  printf 'def test_tc002():\n    assert True\n' > tests/test_b.py && echo "- id: TC-002" > doc/test-spec/s.md && echo "c = 1" > conftest.py
+  git add -A && git commit -qm "test: TC-002" -m "Tests: TC-002
+Task: T-02"
+  printf 'def g():\n    return 1\n' > app/g.py && printf 'def test_tc004():\n    assert g() == 1\n' > tests/test_d.py
+  git add -A && git commit -qm "feat: g とテストを一緒に" -m "Tests: TC-004
+Implements: REQ-003
+Task: T-03"
+)
+printf -- '- [ ] T-02 [App] x（REQ-002 / TC-002）\n- [ ] T-03 [App] g（REQ-003 / TC-004）\n' > "$dir2/checklist.md"
+out="$(cd "$dir2" && bash "$DRIFT" "$(cd "$dir2" && git rev-list --max-parents=0 HEAD)" --checklist "$dir2/checklist.md" 2>&1)"
+assert_contains "テストのコミットにテスト定義書の変更があれば MIXED" "$(printf '%s\n' "$out" | grep '^MIXED')" "doc/test-spec/s.md"
+assert_contains "同じコミットに Tests と Implements があれば ORDER" "$(printf '%s\n' "$out" | grep '^ORDER')" "T-03"
+assert_not_contains "テストのコミットの conftest.py は MIXED にしない" "$out" "conftest.py"
 rm -rf "$dir2"
 rm -rf "$dir"
 

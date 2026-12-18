@@ -150,9 +150,13 @@ cmd_wait() {
   [ "$code" = 0 ] || die "codex exec が失敗した（exit $code）: $(tail -n 5 "$job/log" | tr '\n' ' ')"
   if [ "$kind" = whole ]; then
     # 出力スキーマの必須項目が揃っているか（codex がスキーマを守らなかったときに、読めていない束を成功扱いにしない）
-    jq -e '(.findings | type) == "array" and (.chunk | type) == "number" and (.files_read | type) == "number"
-           and (.lines_read | type) == "number" and (.inventory | type) == "object"' "$job/last.json" >/dev/null 2>&1 \
-      || die "最終回答が JSON でない、または findings・chunk・files_read・lines_read・inventory が揃っていない（$job/last.json）"
+    jq -se 'length == 1 and (.[0] | type == "object"
+           and (.findings | type) == "array" and (.summary | type) == "string" and (.design_notes | type) == "array"
+           and ([.chunk, .files_read, .lines_read] | all(type == "number" and . == floor and . >= 0))
+           and ((.inventory | type) == "object"
+                and ([.inventory[("http","retry","deadline","escape","config","client","clock")] | type] | all(. == "array"))))' \
+      "$job/last.json" >/dev/null 2>&1 \
+      || die "最終回答が JSON 1 つでない、またはスキーマの必須項目（findings・summary・design_notes・chunk・files_read・lines_read・inventory の 7 分類）が揃っていない（$job/last.json）"
   else
     jq -e '.status == "approved" or .status == "changes_requested"' "$job/last.json" >/dev/null 2>&1 \
       || die "最終回答が JSON でない、または status が無い（$job/last.json）"

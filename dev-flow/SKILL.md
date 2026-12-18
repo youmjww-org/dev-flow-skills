@@ -176,7 +176,7 @@ jq -e '[.. | strings | select(test("dev-flow/hooks/"))] | length > 0' "$HOME/.cl
 
 ### STEP 1.5: 変更種別と開発モードの判定
 
-`--from` 指定時、または state.json の `next_stage` が `completed` 以外（進行中）のときは飛ばす。ただし `--profile=` / `--reviewer=` が明示されていて state.json と違えば `profile` / `reviewer_engine` だけ書き換える。ただし `solo` と `quality` / `cost` の間の切り替え（チェックリストと進捗の形が違う。solo はグループが無い）は、`--from` が `requirements` / `spec` / `consistency` のときだけ受け付ける。それ以外（`--from` が無く `next_stage` が `implementation` 以降、または `--from=implementation` 以降）は書き換えず、「solo との切り替えはチェックリストを作り直す必要があります。`/dev-flow --profile=… --from=consistency` で再実行してください」と伝えて終える。
+`--from` 指定時、または state.json の `next_stage` が `completed` 以外（進行中）のときは飛ばす。ただし `--profile=` / `--reviewer=` が明示されていて state.json と違えば `profile` / `reviewer_engine` だけ書き換える。ただし `solo` と `quality` / `cost` の間の切り替え（チェックリストと進捗の形が違う。solo はグループが無い）は、`--from` が `requirements` / `spec` / `consistency` のときだけ受け付ける。それ以外（`--from` が無く `next_stage` が `implementation` 以降、または `--from=implementation` 以降）は書き換えず、「solo との切り替えはチェックリストを作り直す必要があります。`/dev-flow --profile=… --from=consistency` で再実行してください」と伝えて終える。受け付けるときは、`profile` を書き換える**前に** STEP 2 の 3 の片付け（ベースブランチに戻る・未マージのブランチと worktree の整理・`harness.previous_prs` への記録・`implementation_progress` の削除）を済ませる（`--from=requirements` のときも同じ）。先に `profile` だけ書き換えて止まると、新しいプロファイルのまま古い形の進捗が残り、次の再開で implementation が止まる。
 
 1. 「実装コードの有無」が `0` → `kind = "feature"`, `mode = "full"`（KIND が `feature` 以外なら「実装コードが無いので feature として扱う」と伝える）
 2. `1` 以上のとき：

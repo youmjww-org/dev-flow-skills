@@ -122,7 +122,10 @@ unset FAKE_CODEX_ACTION
 export FAKE_CODEX_REPLY='{"chunk":1,"status":"approved"}'
 job="$("$REVIEW" start whole "$repo" "$WORK/prompt.md" "$WORK/out/whole-bad.json")"
 out="$("$REVIEW" wait "$job" 30)"; assert_eq "findings が無ければ 4" "$?" 4
-assert_contains "理由を出す" "$out" "findings が無い"
+assert_contains "理由を出す" "$out" "揃っていない"
+export FAKE_CODEX_REPLY='{"findings":[]}'
+job="$("$REVIEW" start whole "$repo" "$WORK/prompt.md" "$WORK/out/whole-bad2.json")"
+out="$("$REVIEW" wait "$job" 30)"; assert_eq "findings だけで chunk・読んだ量・棚卸しが無ければ 4" "$?" 4
 
 echo "== 失敗"
 export FAKE_CODEX_REPLY='{"reviewer":"x","status":"approved","findings":[],"checked_rules":[],"uncertainty_verdicts":[]}'

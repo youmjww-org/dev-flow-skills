@@ -1,6 +1,6 @@
 # solo プロファイルの implementation（1 つのエージェントで上から順に作る）
 
-`state.json.profile == "solo"` のとき、implementation は SKILL.md の「チーム種別と層」「事前準備」の STEP 0-a・0-c、「グループ実行ループ」、STEP A〜H の代わりにこのファイルに従う。STEP 0-b（ベースブランチの確認）、「全グループ完了後」の 2〜4、「エラーハンドリング」は SKILL.md のまま使う（「グループ」は「区切り」と読み替える）。
+`state.json.profile == "solo"` のとき、implementation は SKILL.md の「チーム種別と層」「事前準備」の STEP 0-a・0-c、「グループ実行ループ」、STEP A〜H の代わりにこのファイルに従う。STEP 0-b（ベースブランチの確認）、「全グループ完了後」の 1〜4、「エラーハンドリング」は SKILL.md のまま使う（「グループ」は「区切り」と読み替える）。
 
 ## 何が変わるか
 
@@ -54,8 +54,9 @@ solo の consistency は、グループと `depends_on` の代わりに、順序
 ## 事前準備
 
 1. **再開の判定**: `state.json.implementation_progress` があれば前回の続き。
-   - `pr_numbers` にあり `completed_segments` に無い区切りの PR を `gh pr view <N> --json state` で確かめる。`MERGED` なら「区切りのマージ後」を、`OPEN` なら「マージ」を、`CLOSED` なら `pending_decisions.md` に積んで人間に聞く
-   - `segment_branch` が残っていれば、そのブランチに戻って未完了のタスク（`last_task` より後で `[x]` でないもの）から続ける
+   - **形を確かめる**: `completed_groups` や `total_groups` があり `segment` が無ければ、quality / cost の run の進捗が残っている。続けずに「quality / cost の implementation の進捗が残っています。`/dev-flow --profile=solo --from=consistency` でチェックリストから作り直してください」と伝えて終える
+   - `pr_numbers` にあり `completed_segments` に無い区切りの PR を `gh pr view <N> --json state` で確かめる。`MERGED` なら「区切りのマージ後」を、`OPEN` なら「マージ」を、`CLOSED` なら下の「閉じられた PR」に従う
+   - `segment_branch` が残っていれば、そのブランチに戻って続ける（`segment_tasks` のタスクは実装済み。`task_start` があれば、そのタスクは途中なので「タスクを取り消すとき」の手順で始める前に戻してからやり直す）
    - 人間には確かめない（「区切り {K} から再開します」と 1 行伝える）
 2. **初めての起動**: SKILL.md STEP 0-b でベースブランチを決め、次で初期化する
 
@@ -72,7 +73,28 @@ solo の consistency は、グループと `depends_on` の代わりに、順序
 }
 ```
 
-区切りの途中では `segment_branch`（`dev/seg-{K}`）と `diff_base` も持つ。`parked_tasks` は保留にしたタスクと `pending_decisions.md` の番号（`{"T-07": ["P-2"]}`）。state.json は Read してから Write / Edit で書く（`jq … > tmp && mv` は hook が拒否する）。
+区切りの途中では次も持つ。
+
+| フィールド | 意味 |
+|---|---|
+| `segment_branch` / `diff_base` | 区切りのブランチ（`dev/seg-{K}`）と、切ったときのベースの HEAD |
+| `segment_tasks` | この区切りで実装を終えたタスク ID（まだマージしていないので `[x]` ではない） |
+| `task_start` | 今取りかかっているタスクを始める前の HEAD（タスクを終えたら消す） |
+
+`parked_tasks` は保留にしたタスクと `pending_decisions.md` の番号（`{"T-07": ["P-2"]}`）、`closed_prs` は閉じられた PR の履歴。state.json は Read してから Write / Edit で書く（`jq … > tmp && mv` は hook が拒否する）。
+
+**state.json とチェックリストは区切りのコミットに入れない。** solo はメインの作業ディレクトリで区切りのブランチに乗ったまま state.json を書き換えるので、それらは未コミットの変更のまま持ち歩き、ベースブランチの上で `mark-segment-done.sh` がまとめてコミットする。タスクのコミットは `git add <ファイル>` でファイルを指定する（`git add -A` / `git commit -a` を使わない）。
+
+**タスクを取り消すとき**（2-e・2-f・再開時の `task_start`）は、`doc/process/` の未コミットの変更を残したまま戻す:
+
+```bash
+git checkout -- . ':!doc/process' && git clean -fd -- . ':!doc/process'   # タスクの書きかけを捨てる
+git reset --keep {task_start}                                              # タスクのコミットを取り消す（state.json の変更は残る）
+```
+
+`git reset --hard` は state.json の書き換えまで消すので使わない。
+
+**残りのタスク**は「`[x]` でなく、`segment_tasks` にも `parked_tasks` にも無いタスク」。`last_task` は記録のためだけにあり、どこから続けるかの判断には使わない（保留を飛ばして先のタスクを終えることがあるため）。
 
 ## 区切りのループ
 
@@ -93,11 +115,11 @@ git switch -c dev/seg-{K}
 git rev-parse HEAD   # これを diff_base に書く
 ```
 
-`implementation_progress.segment_branch` と `diff_base` を書く。
+`implementation_progress.segment_branch` と `diff_base` を書き、`segment_tasks` を `[]` にする。
 
 ### 2. タスクを 1 つずつ処理する
 
-チェックリストの上から、`[x]` でも保留でもない最初のタスクを取る。仕様は、タスクに書かれた ID と節番号を `grep -n` で探して必要な行だけ読む（仕様書・要件定義書を丸ごと Read しない。読んだ節は会話に残るので、同じ節を読み直さない）。
+残りのタスク（「事前準備」の定義）のうち、いちばん上のものを取る。依存先のタスクが保留中なら、そのタスクも飛ばす。取ったら `task_start` に今の HEAD（`git rev-parse HEAD`）を書く。仕様は、タスクに書かれた ID と節番号を `grep -n` で探して必要な行だけ読む（仕様書・要件定義書を丸ごと Read しない。読んだ節は会話に残るので、同じ節を読み直さない）。
 
 **a. 既存コードの確認（`mode = "incremental"`）**: `prompts/dev.md` の手順 0 と `prompts/qa.md` の手順 0 に従う。
 
@@ -105,15 +127,16 @@ git rev-parse HEAD   # これを diff_base に書く
 
 1. TC を仕様テスト（Feature / 結合 / E2E）にする。書き方は `prompts/qa.md` の手順 1・2・2.5 と `reference/conventions/testing.md` に従う。**期待値はテスト定義書・API 仕様書の値だけから書く**（まだ実装が無いので、実装から写しようがない状態で書き切る）
 2. lint と、そのテストだけを実行する。落ちる理由が「実装が無い」（未定義・404・未実装の例外）であることを確かめる。構文エラー・セットアップの誤りで落ちているなら直す
-3. コミットする: `test({team}): TC-001〜TC-003 の仕様テスト` に `Tests: TC-001, TC-002, TC-003` のフッターを付ける
+3. 失敗の件数と理由の行（例 `3 failed — NameError: name 'register' is not defined`）を控える（完了 JSON の `result.test_first` に書く）
+4. コミットする: **テストのファイルだけ**を入れ、`test({team}): TC-001〜TC-003 の仕様テスト` に `Tests: TC-001, TC-002, TC-003` と `Task: T-04` のフッターを付ける（実装のファイルが入ると `test-drift.sh` が `MIXED` を出す）
 
 TC が無いタスク（共通部品・基盤・リファクタ）は b を飛ばし、c でユニットテストと一緒に書く。
 
 **c. 実装する**
 
 1. `prompts/dev.md` の手順 1（書く前に探す・共通部品を使う・規約）、2（ブロッカーチェック）、3（lint / 型検査 / テスト）、4（コミット）、4.5（設計判断の記録）に従う。ユニットテスト（分岐網羅）は実装と同じコミットに入れる
-2. このタスクの仕様テストを含めて、**全テストが通る**ことを確かめる（出力は件数の行だけ読む: `| tail -n 5`）
-3. コミットに `Implements: REQ-001, API-001` を付ける（`Tests:` はユニットテストの TC があるときだけ）
+2. このタスクの仕様テストを含めて、**全テストが通る**ことを確かめる。出力はファイルに書き、コマンド自身の終了コードと末尾だけを読む（`cmd > /tmp/t.log 2>&1; echo "exit=$?"; tail -n 5 /tmp/t.log`。`cmd | tail` だと失敗しても終了コードが 0 になる）
+3. コミットに `Implements: REQ-001, API-001` と `Task: T-04` を付ける（`Tests:` はユニットテストの TC があるときだけ）
 
 **d. テストを直したくなったとき**
 
@@ -121,9 +144,11 @@ TC が無いタスク（共通部品・基盤・リファクタ）は b を飛�
 - テストがテスト定義書を読み違えていた（タイプミス・セットアップの誤り・TC と違う入力）ときだけテストを直す。**別のコミット**にし、件名を `test: TC-NNN のテストの誤りを直す（テスト定義書どおり）` とし、理由を区切りの完了 JSON の `test_drift` に書く
 - テスト定義書そのものが誤っている・曖昧なときは、テスト定義書もテストも変えない。`doc/process/doc_issues.md` に記録し（`reference/doc-issues.md`）、仮の解釈を `pending_decisions.md` に積んで進める
 
-**e. 人間の判断が要るとき**: SKILL.md と同じく、その場では聞かない。仮に決めて `pending_decisions.md` に積み（`reference/pending-decisions.md`）、そのタスクを `parked_tasks` に入れて次のタスクへ進む。後ろのタスクが保留のタスクに依存していて**進められるタスクが無くなったとき**だけ、まとめて聞く。
+**e. 人間の判断が要るとき**: SKILL.md と同じく、その場では聞かない。仮に決めて `pending_decisions.md` に積み（`reference/pending-decisions.md`）、仮の決めで進められるならそのまま続ける。進められない（仮に決めると作り直しになる）ときは、そのタスクを `parked_tasks` に入れ、そのタスクを「タスクを取り消すとき」の手順で取り消して（区切りに未完了のコミットを残さない）、次の残りのタスクへ進む。**残りのタスクが無くなったのに保留が残っているとき**は、区切りを仕上げてから（区切りにタスクがあれば）まとめて聞き、回答を反映して `parked_tasks` から外す。保留が 1 つでも残っている間は test に進まない。
 
-**f. 終わったら**: そのタスクの行はまだ `[x]` にしない（区切りのマージ後に `mark-segment-done.sh` が付ける）。次の「区切るか」へ。
+**f. 計画の誤りに気付いたとき**（チェックリストのタスクでは要件・仕様を満たせない）: 今のタスクを「タスクを取り消すとき」の手順で取り消し、下の「Plan Repair」へ。
+
+**g. 終わったら**: そのタスクの行はまだ `[x]` にしない（区切りのマージ後に `mark-segment-done.sh` が付ける）。`segment_tasks` にタスク ID を足し、`task_start` を消す。次の「区切るか」へ。
 
 ### 3. ここで区切るか（タスクを終えるたびに判断する）
 
@@ -132,22 +157,23 @@ TC が無いタスク（共通部品・基盤・リファクタ）は b を飛�
 | 条件 | 理由 |
 |---|---|
 | `git diff --shortstat {diff_base}...HEAD` の変更行（追加 + 削除）が **600 行**を超えた | レビューと人が読める大きさに収める |
-| `[Infra]` のタスクがまとまり、次のタスクがその反映を前提にする | main へのマージで apply されるリポジトリでは、マージして反映されるまで後続のアプリが動かない |
+| `[Infra]` のタスクがまとまり、次が `[App]` のタスク | インフラとアプリは見る観点と CI が違うので、PR を分けてレビューしやすくする |
 | 1 つの機能（REQ）が端から端まで動くところまでできた、かつ変更行が 300 行を超えた | まとまりのある単位で PR にする |
 | 次のタスクが保留のタスクに依存している | 未確定の前提の上に積まない |
 | hook `context-guard.sh` が閾値を越えたと知らせた（`doc/process/.context_status` が `over=1`） | 下の「文脈」 |
 | 残りのタスクが無い | — |
 
 - `kind` が `fix` / `refactor` なら区切らない（全タスクで 1 本の PR）
+- **インフラの反映は待たない。** 区切りの PR のマージ先はベースブランチ（`feature/*`）で、main へのマージで apply されるリポジトリでも、この時点ではまだ反映されない（quality / cost と同じ）。反映済みのインフラが無いと確かめられないことは、自動テストでは差し替え（スタブ・ローカルの代替）で確かめ、実環境での確認はチェックリストの「手動 QA タスク」に書く
 - 区切った理由は 1 行で PR の説明に書く（例「T-04〜T-06。変更 640 行に達したため」）。理由の記録は、しきい値を見直す材料になる
 
 ### 4. 区切りを仕上げる
 
-1. **全体のテスト・lint・型検査**をメインの作業ディレクトリで実行する（件数の行だけ読む）。落ちていれば直す（2-d のとおり、まず実装を直す）
+1. **全体のテスト・lint・型検査**をメインの作業ディレクトリで実行する（2-c-2 と同じく、終了コードと末尾だけを読む）。落ちていれば直す（2-d のとおり、まず実装を直す）
 2. **カバレッジとミューテーション確認**: `prompts/dev.md` の手順 3 の分岐カバレッジ（変更した関数）と、手順 1 のミューテーション確認（規約 `testing.md`）を、この区切りの差分全体に対して行う（ミューテーションは影響の大きい分岐を最大 5 件）。生き残った変異はテストを強化する
-3. **テストの書き換えの洗い出し**: `${CLAUDE_SKILL_DIR}/scripts/test-drift.sh {diff_base}` を実行する（Read した SKILL.md の中では `CLAUDE_SKILL_DIR` は `dev-flow-implementation` のディレクトリ）。`DRIFT` の行が 2-d の理由つきのものだけであることを確かめる。理由の無い書き換えがあれば、テスト定義書どおりに戻すか、理由を書く
+3. **テストの書き換えの洗い出し**: `${CLAUDE_SKILL_DIR}/scripts/test-drift.sh {diff_base}` を実行する（Read した SKILL.md の中では `CLAUDE_SKILL_DIR` は `dev-flow-implementation` のディレクトリ）。`DRIFT` の行が 2-d の理由つきのもの（と、`status: modified` の TC の期待値の更新）だけであることを確かめる。理由の無い書き換えがあれば、テスト定義書どおりに戻すか、理由を書く。`SPEC`（テスト定義書の変更）は `doc_issues` に記録が無ければ戻す。`ORDER` / `MIXED` が出たら、そのタスクのテストを先にコミットし直す（順序が守られていない記録をそのままレビューに出さない）
 4. **セルフレビュー**: `prompts/dev.md` の手順 4.8 と `prompts/qa.md` の手順 4.8 の観点で、`git diff {diff_base}...HEAD` を自分で確かめて直す
-5. **完了 JSON** を `doc/process/results/seg-{K}.json` に書く（レビュアーと台帳が読む）:
+5. **完了 JSON** を `doc/process/results/seg-{K}.json` に書く（レビュアーと台帳が読む。`test_first` はタスクごとの、テストを先にコミットしたときの記録）:
 
 ```json
 {
@@ -163,6 +189,7 @@ TC が無いタスク（共通部品・基盤・リファクタ）は b を飛�
     "unit_tests": {"passed": 120, "failed": 0, "skipped": 0},
     "tests": {"passed": 45, "failed": 0},
     "mutation": [{"file": "app/x.py", "line": 12, "operator": "cmp-ge", "killed": true}],
+    "test_first": [{"task": "T-04", "tests_commit": "def5678", "red": "3 failed — NameError: name 'register' is not defined", "impl_commit": "abc9012", "green": "3 passed"}],
     "test_drift": [{"commit": "abc1234", "file": "tests/test_x.py", "reason": "TC-002 の入力をテスト定義書どおりに直した"}],
     "review_responses": []
   }
@@ -198,23 +225,33 @@ SKILL.md STEP G のとおり（doc_issues はその場で聞かない・自動�
 
 `gh pr view <N> --json state` で `MERGED` を確かめてから:
 
-1. `git switch {base_branch} && git pull --ff-only`、ローカルとリモートの `dev/seg-{K}` を消す
+1. `git switch {base_branch} && git pull --ff-only`、ローカルとリモートの `dev/seg-{K}` を消す（`git worktree list` にレビュー用の作業ツリーが残っていれば消す）
 2. 「実バージョンの書き戻し」のタスクを含む区切りなら、SKILL.md STEP H の 2 を行う
 3. レビューの指摘の集約: SKILL.md STEP H の 3 を `doc/process/reviews/seg-{K}-*.json` に対して行う
-4. `${CLAUDE_SKILL_DIR}/../dev-flow/hooks/mark-segment-done.sh {K} {T-04,T-05,T-06} {PR番号}` を 1 回の Bash で実行する（チェックリストの `[x]` 化・`completed_segments` / `pr_numbers` / `last_task` / `segment` の更新・台帳への追記・1 コミット。冪等）
-5. 次の区切りへ（1 に戻る）
+4. `${CLAUDE_SKILL_DIR}/../dev-flow/hooks/mark-segment-done.sh {K} {segment_tasks をカンマでつないだもの} {PR番号}` を 1 回の Bash で実行する（チェックリストの `[x]` 化・`completed_segments` / `pr_numbers` / `last_task` / `segment` の更新、区切りの途中のフィールドの削除、台帳への追記、1 コミット。冪等）
+5. `git push origin {base_branch}` で、4 のコミット（`doc/process/` だけ）をベースブランチに送る。送らないと、次の区切りの PR の差分にこのコミットが入る
+6. 次の区切りへ（1 に戻る）
+
+### 閉じられた PR
+
+区切りの PR がマージされずに閉じられていたら（`CLOSED`）、`pending_decisions.md` に積んで人間に聞く（「作り直す / 取り下げる」）。
+
+- **作り直す**: 指摘があればブランチで直し、新しい PR を作る。`pr_numbers["seg-{K}"]` を新しい番号に置き換え、古い番号は `closed_prs`（`[{"segment": "seg-K", "pr": 31, "reason": "…"}]`）に移す（再開時の表示と「全タスク完了後」の確認は `pr_numbers` だけを見るので、古い番号を残すとマージ待ちのままになる）
+- **取り下げる**: `pr_numbers` から `seg-{K}` を消して `closed_prs` に移し、リモートのブランチを消す。区切りのタスクは `[ ]` のまま残るので、計画から外すなら Plan Repair、やり直すなら次の区切りで改めて実装する
 
 ## 文脈
 
 solo ではテストの出力・コード・仕様の節がすべて自分の会話に入る。会話が長いほど 1 ターンが高くつくので、次を守る。
 
-- テスト・lint は終了コードと件数の行だけ（`| tail -n 5`）、`gh` は `--json … -q`、ファイルは `grep -n` と `sed -n` で必要な行だけ読む
+- テスト・lint は終了コードと末尾だけ（2-c-2 の書き方）、`gh` は `--json … -q`、ファイルは `grep -n` と `sed -n` で必要な行だけ読む
 - 手順書（SKILL.md・この reference・`prompts/*.md`）は、この会話で既に読んでいれば読み直さない（compact と `/clear` の後だけ読み直す）
 - **区切りの後で文脈が閾値を超えていたら止める**: 8 の後に `doc/process/.context_status` が `over=1` なら、次の区切りを始めずに「区切り {K} まで完了しました。文脈を空にするため `/clear` してから `/dev-flow` で続けてください（文脈 {tokens}k トークン）」と伝えて終える（`stage_history` の `outcome` は「区切りで中断」）。区切りの途中で閾値を超えたときは、今のタスクを終えたところで区切る（3 の表）
 
 ## Plan Repair
 
-計画の誤り（チェックリストのタスクでは要件・仕様を満たせない）に気付いたら、SKILL.md の Plan Repair と同じ条件で `next_stage` を `"plan_repair"` にする。solo の consistency の mini モードは、`last_task` より後の未完了のタスクだけを作り直す（完了したタスクの行と ID は残し、新しいタスクには続きの番号を振る）。作業中の区切りのブランチにコミットがあれば、先にその区切りを仕上げて PR にしてから Plan Repair に入る。
+計画の誤り（チェックリストのタスクでは要件・仕様を満たせない）に気付いたら、SKILL.md の Plan Repair と同じ条件で `next_stage` を `"plan_repair"` にする。solo の consistency の mini モードは、`[x]` でも `segment_tasks` でもないタスク（保留中のものを含む）だけを作り直す（完了したタスクの行と ID は残し、新しいタスクには続きの番号を振る）。
+
+入る前に、作業中の区切りを片付ける: 今のタスクのコミットは 2-f で取り消してある。`segment_tasks` にタスクがあれば、その区切りを仕上げて PR にし、マージまで進めてから入る。無ければ区切りのブランチを消し、`segment_branch` / `diff_base` を消す。
 
 ## 全タスク完了後
 

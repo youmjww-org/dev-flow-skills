@@ -555,16 +555,34 @@ assert_eq "冪等（2 回目も成功）" "$rc" "0"
 assert_eq "  completed_segments は重複しない" "$(jq -c .implementation_progress.completed_segments "$dir/doc/process/state.json")" '["seg-1"]'
 assert_eq "  台帳も追記しない" "$(wc -l < "$L" | tr -d ' ')" "3"
 assert_eq "  区切り番号は戻らない" "$(jq -c .implementation_progress.segment "$dir/doc/process/state.json")" "2"
-out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 2 T-03,T-99 --no-commit 2>&1)"; rc=$?
+assert_contains "  完了済みと伝える" "$out" "区切り 1 は完了済み"
+out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 1 T-01,T-02 31 2>&1)"; rc=$?
+assert_eq "  コミットありの再実行も 0（空コミットで失敗しない）" "$rc" "0"
+# 区切り 3 の途中で区切り 2 を後から完了しても、区切り 3 の途中のフィールドは消さない
+write_state "$dir" implementation '.harness.started_at = "2026-11-01T00:00:00Z" | .profile = "solo" | .implementation_progress = {segment: 3, segment_branch: "dev/seg-3", diff_base: "def", segment_tasks: ["T-10"], completed_segments: ["seg-1"], last_task: "T-02", pr_numbers: {"seg-1": [31]}}'
+echo "unrelated" > "$dir/other.txt" && (cd "$dir" && git add other.txt)
+out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 2 T-03 32 2>&1)"; rc=$?
+assert_eq "前の区切りを後から完了" "$rc" "0"
+assert_eq "  今の区切りの番号と途中のフィールドは残す" "$(jq -c '.implementation_progress | [.segment, .segment_branch, .diff_base, .segment_tasks]' "$dir/doc/process/state.json")" '[3,"dev/seg-3","def",["T-10"]]'
+assert_not_contains "  ステージ済みのほかの変更をコミットに混ぜない" "$(cd "$dir" && git show --name-only --format= HEAD)" "other.txt"
+assert_contains "  ほかの変更はステージ済みのまま" "$(cd "$dir" && git diff --cached --name-only)" "other.txt"
+(cd "$dir" && git reset -q other.txt)
+before="$(cat "$dir/doc/process/state.json")"
+out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 4 T-10,T-99 --no-commit 2>&1)"; rc=$?
 assert_eq "チェックリストに無いタスクは失敗" "$rc" "1"
 assert_contains "  理由を表示" "$out" "チェックリストに無いタスク ID: T-99"
-assert_contains "  失敗したら T-03 も [ ] のまま" "$(cat "$CL")" "- [ ] T-03 [Infra] バケット"
-out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 2 group-3 --no-commit 2>&1)"; rc=$?
+assert_contains "  失敗したら T-10 も [ ] のまま" "$(cat "$CL")" "- [ ] T-10 [App] 後のタスク"
+assert_eq "  失敗したら state.json も変えない" "$(cat "$dir/doc/process/state.json")" "$before"
+out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 4 group-3 --no-commit 2>&1)"; rc=$?
 assert_eq "タスク ID の形が違えば失敗" "$rc" "1"
-out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" x T-03 2>&1)"; rc=$?
+out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" x T-10 2>&1)"; rc=$?
 assert_eq "区切りの番号が整数でなければ 2" "$rc" "2"
-out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 2 T-1 --no-commit 2>&1)"; rc=$?
+out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 4 T-1 --no-commit 2>&1)"; rc=$?
 assert_eq "T-1 は T-10 に一致しない（無いタスク扱い）" "$rc" "1"
+write_state "$dir" implementation '.profile = "quality" | .implementation_progress = {completed_groups: []}'
+out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 4 T-10 --no-commit 2>&1)"; rc=$?
+assert_eq "profile が solo でなければ失敗" "$rc" "1"
+assert_contains "  mark-group-done.sh を案内" "$out" "mark-group-done.sh"
 rm -rf "$dir"
 
 # ---------------------------------------------------------------------------
@@ -578,9 +596,11 @@ dir="$(new_project)"
   echo base > README.md && git add -A && git commit -qm base
   mkdir -p tests app doc/test-spec
   printf 'def test_tc001():\n    assert f() == 3\n' > tests/test_a.py
-  git add -A && git commit -qm "test(app): TC-001 の仕様テスト" -m "Tests: TC-001"
+  git add -A && git commit -qm "test(app): TC-001 の仕様テスト" -m "Tests: TC-001
+Task: T-01"
   printf 'def f():\n    return 3\n' > app/a.py
-  git add -A && git commit -qm "feat(app): f を実装" -m "Implements: REQ-001"
+  git add -A && git commit -qm "feat(app): f を実装" -m "Implements: REQ-001
+Task: T-01"
   printf 'def test_tc002():\n    assert g() == 1\n' > tests/test_b.py           # 新しいテストの追加だけ（出さない）
   printf 'def test_tc001():\n    assert f() == 3\n\ndef test_more():\n    assert True\n' > tests/test_a.py   # 追記だけ（出さない）
   git add -A && git commit -qm "test(app): TC-002 の仕様テスト" -m "Tests: TC-002"
@@ -588,6 +608,13 @@ dir="$(new_project)"
   git add -A && git commit -qm "test: 期待値を合わせる"
   echo "- id: TC-001" > doc/test-spec/spec.md                                   # テスト定義書の変更
   git add -A && git commit -qm "docs: テスト定義書を変える"
+  printf 'def h():\n    return 2\n' > app/h.py                                     # 実装を先に書いた
+  git add -A && git commit -qm "feat(app): h を実装" -m "Implements: REQ-002
+Task: T-02"
+  printf 'def test_tc003():\n    assert h() == 2\n' > tests/test_c.py
+  printf 'x = 1\n' > app/leak.py                                               # テストのコミットに実装が混ざる
+  git add -A && git commit -qm "test(app): TC-003 の仕様テスト" -m "Tests: TC-003
+Task: T-02"
 )
 base="$(cd "$dir" && git rev-list --max-parents=0 HEAD)"
 out="$(cd "$dir" && bash "$DRIFT" "$base" 2>&1)"; rc=$?
@@ -596,11 +623,34 @@ assert_contains "期待値を書き換えたコミットを出す" "$out" "tests
 assert_contains "テスト定義書の変更を出す" "$out" "doc/test-spec/spec.md"
 assert_not_contains "実装より前のテストのコミットは出さない" "$out" "TC-001 の仕様テスト"
 assert_not_contains "追加だけのコミットは出さない" "$out" "TC-002 の仕様テスト"
-assert_contains "件数" "$out" "summary: drift 2"
-out="$(cd "$dir" && bash "$DRIFT" "$(cd "$dir" && git rev-parse HEAD~1)" 2>&1)"
-assert_contains "範囲に Implements が無ければ 0 件" "$out" "summary: drift 0"
+assert_contains "テストのコミットが実装より後なら ORDER" "$out" "ORDER"
+assert_contains "  タスク ID を出す" "$(printf '%s\n' "$out" | grep '^ORDER')" "T-02"
+assert_contains "テストのコミットに実装が混ざれば MIXED" "$(printf '%s\n' "$out" | grep '^MIXED')" "app/leak.py"
+assert_contains "件数" "$out" "summary: drift 2 order 2"
+out="$(cd "$dir" && bash "$DRIFT" "$(cd "$dir" && git rev-parse HEAD~4)" "$(cd "$dir" && git rev-parse HEAD~2)" 2>&1)"
+assert_contains "範囲に Implements が無ければ DRIFT は出ない（SPEC は出る）" "$out" "summary: drift 1 order 0"
 out="$(cd "$dir" && bash "$DRIFT" no-such-ref 2>&1)"; rc=$?
 assert_eq "無いコミットは 2" "$rc" "2"
+out="$(cd "$dir" && bash "$DRIFT" "$base" no-such-head 2>&1)"; rc=$?
+assert_eq "無い HEAD も 2（0 件扱いにしない）" "$rc" "2"
+assert_not_contains "  要約を出さない" "$out" "summary:"
+out="$(cd "$dir" && bash "$DRIFT" HEAD "$base" 2>&1)"; rc=$?
+assert_eq "BASE が HEAD の祖先でなければ 2" "$rc" "2"
+# 最初の実装のコミット自身でテストを書き換えたものも出す
+dir2="$(new_project)"
+(
+  cd "$dir2" && git init -q && git config user.email t@example.com && git config user.name t
+  echo base > README.md && git add -A && git commit -qm base
+  mkdir -p tests app
+  printf 'def test_tc001():\n    assert f() == 3\n' > tests/test_a.py
+  git add -A && git commit -qm "test: TC-001" -m "Tests: TC-001"
+  printf 'def f():\n    return 1\n' > app/a.py
+  printf 'def test_tc001():\n    assert f() >= 1\n' > tests/test_a.py
+  git add -A && git commit -qm "feat: f" -m "Implements: REQ-001"
+)
+out="$(cd "$dir2" && bash "$DRIFT" "$(cd "$dir2" && git rev-list --max-parents=0 HEAD)" 2>&1)"
+assert_contains "最初の実装のコミットでの書き換えも DRIFT" "$out" "DRIFT"
+rm -rf "$dir2"
 rm -rf "$dir"
 
 # ---------------------------------------------------------------------------

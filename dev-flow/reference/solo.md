@@ -21,6 +21,7 @@ solo はこれらを捨て、代わりに「テストを先にコミットする
 - プロンプトのプレースホルダーは置換しなくてよい（自分で読むので、値は state.json から分かる）
 - hook は quality と同じく、書き込み・コマンド単位のもの（`state-sync.sh`・`doc-validate.sh`・`test-lint.sh`・`test-stage-guard.sh`・`pr-merge-guard.sh`・`context-guard.sh`）が効く。`pre-agent-check.sh` / `agent-complete.sh` は動かないので、`harness.stage_history` の記録とループ検出は quality と同じく自分で行う
 - 仕様書・要件定義書は、作業に要る節を `grep -n` で探して読む。同じ会話で読んだ節は読み直さない
+- テスト・lint の出力はファイルに書き、コマンド自身の終了コードと末尾だけを読む（`cmd > /tmp/t.log 2>&1; echo "exit=$?"; tail -n 5 /tmp/t.log`）。`cmd | tail` は失敗しても終了コードが 0 になる
 
 ## ステージごとの読み替え
 
@@ -46,7 +47,7 @@ solo はこれらを捨て、代わりに「テストを先にコミットする
 - STEP 0（Impact Analysis）と STEP 2（整合性チェック）は、プロンプトの手順を自分で行う。小さい change で 2 つをまとめる記述はそのまま当てはまる
 - STEP 4 のチェックリストは、`prompts/checklist-writer.md` を読んだうえで、「タスクチェックリストフォーマット」「グループの大きさの上限」「グループ間依存DAG」の代わりに `dev-flow-implementation/reference/solo.md`「チェックリストの形」で書く（グループと `depends_on` を作らない）。共通部品の台帳（`doc/internal/shared_components.md`）は作る
 - **スペックキャッシュ（`spec_cache.md`）は作らない。** implementer に配るための要約で、solo では読む人がいない
-- `lite`（fix / refactor）は、タスクが 1〜数件の一覧になる。`mini`（plan_repair）は `last_task` より後の未完了のタスクだけを作り直す
+- `lite`（fix / refactor）は、タスクが 1〜数件の一覧になる。`mini`（plan_repair）は `[x]` でも `segment_tasks` でもないタスク（保留中のものを含む）だけを作り直す
 
 ### test
 

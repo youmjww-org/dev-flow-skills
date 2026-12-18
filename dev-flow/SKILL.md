@@ -196,7 +196,7 @@ jq -e '[.. | strings | select(test("dev-flow/hooks/"))] | length > 0' "$HOME/.cl
 
 1. state.json が無ければ AskUserQuestion でエラー報告（error-handling.md）
 2. `next_stage` に `--from` の値を Edit で書く（他は触らない。hook が `task_checklist.md` を巻き戻す）
-3. `implementation_progress` が残ったまま `implementation` より前に戻すなら、worktree と未マージ PR が残ることを伝えて続けるか確かめる
+3. `implementation_progress` が残ったまま `implementation` より前に戻すなら、worktree と未マージ PR が残ることを伝えて続けるか確かめる。`--profile=` で solo と quality / cost を切り替えるとき（進捗の形が違う）は、未マージの PR を閉じるか人間がマージするまで待つかを確かめ、マージ済みの PR 番号を `harness.previous_prs` に写してから `implementation_progress` を消す（チェックリストは consistency が新しい形で作り直す）
 
 「task_checklist.md のステージ進捗」を人間に表示する。
 

@@ -8,16 +8,18 @@
 #   1. doc/process/task_checklist.md の「- [ ] T-04 …」の行を - [x] に
 #   2. doc/process/state.json の implementation_progress を更新
 #        completed_segments に seg-K を追加 / pr_numbers.seg-K に PR 番号 / last_task に最後のタスク ID /
-#        segment を K+1 に / segment_branch を消す
+#        segment を K+1 に / 区切りの途中のフィールド（segment_branch・diff_base・segment_tasks・task_start）を消す
 #   3. group-ledger.py --segment でレビュー結果・完了 JSON の要点を doc/process/metrics/review-ledger.jsonl に追記
 #      （失敗しても止めない。警告だけ出す）
-#   4. 上記のファイルを 1 コミット（--no-commit で抑止）
+#   4. 上記のファイルだけを 1 コミット（--no-commit で抑止。ほかにステージ済みの変更があっても混ぜない）
 #
-# 冪等: 2 回実行しても結果は同じ。プロジェクトルートは CLAUDE_PROJECT_DIR かカレント。
+# 冪等: seg-K が completed_segments にあれば何も変えずに 0 で終わる。
+# 1 と 2 は両方の新しい中身を作ってから置き換える（片方だけ更新された状態を残さない）。
+# プロジェクトルートは CLAUDE_PROJECT_DIR かカレント。
 set -u
 source "$(dirname "$0")/lib.sh" </dev/null
 
-usage() { sed -n '2,15p' "$0" >&2; exit 2; }
+usage() { sed -n '2,18p' "$0" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 K="$1"; TASKS_CSV="$2"; shift 2
 case "$K" in ''|*[!0-9]*) echo "区切りの番号は整数で指定してください: $K" >&2; exit 2 ;; esac
@@ -35,11 +37,21 @@ command -v jq >/dev/null 2>&1 || { echo "jq が必要です" >&2; exit 2; }
 CHECKLIST="$PROJECT_DIR/doc/process/task_checklist.md"
 [ -f "$CHECKLIST" ] || { echo "$CHECKLIST がありません" >&2; exit 1; }
 [ -f "$STATE" ] || { echo "$STATE がありません" >&2; exit 1; }
+state_valid || { echo "state.json が不正な JSON です" >&2; exit 1; }
 
-# ---- 1: チェックリスト ----
-OUT="$(python3 - "$CHECKLIST" "$TASKS_CSV" <<'PY'
+if [ "$(jq -r --arg s "seg-$K" '(.implementation_progress.completed_segments // []) | index($s) != null' "$STATE")" = true ]; then
+  echo "区切り $K は完了済み（何も変更しません）"
+  exit 0
+fi
+PROFILE="$(state_get '.profile')"
+[ "$PROFILE" = solo ] || { echo "state.json の profile が solo ではありません（${PROFILE:-未設定}）。グループの完了は mark-group-done.sh を使ってください" >&2; exit 1; }
+
+WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+
+# ---- 1: チェックリスト（新しい中身を作るだけ） ----
+OUT="$(python3 - "$CHECKLIST" "$TASKS_CSV" "$WORK/checklist" <<'PY'
 import re, sys
-path, csv = sys.argv[1], sys.argv[2]
+path, csv, out = sys.argv[1], sys.argv[2], sys.argv[3]
 ids = [t.strip() for t in csv.split(",") if t.strip()]
 bad = [t for t in ids if not re.fullmatch(r"T-\d+", t)]
 if not ids or bad:
@@ -57,39 +69,46 @@ for i, l in enumerate(lines):
 missing = [t for t in ids if t not in found]
 if missing:
     sys.exit(f"チェックリストに無いタスク ID: {', '.join(missing)}")
-open(path, "w", encoding="utf-8").write("\n".join(lines))
+open(out, "w", encoding="utf-8").write("\n".join(lines))
 print(f"{changed} {ids[-1]}")
 PY
 )" || { echo "$OUT" >&2; exit 1; }
 CHANGED="${OUT%% *}"; LAST_TASK="${OUT##* }"
 
-# ---- 2: state.json ----
+# ---- 2: state.json（新しい中身を作るだけ） ----
 PR_JSON="$(printf '%s\n' "${PRS[@]:-}" | sed '/^$/d' | jq -sc 'map(tonumber)')"
-TMP="$(mktemp)"
 jq --arg s "seg-$K" --argjson k "$K" --arg last "$LAST_TASK" --argjson prs "$PR_JSON" '
   .implementation_progress = (.implementation_progress // {})
   | .implementation_progress.completed_segments = ((.implementation_progress.completed_segments // []) + [$s] | unique)
   | .implementation_progress.last_task = $last
-  | .implementation_progress.segment = ([(.implementation_progress.segment // 0), $k + 1] | max)
-  | del(.implementation_progress.segment_branch)
+  | (if (.implementation_progress.segment // $k) <= $k
+     then .implementation_progress.segment = $k + 1
+          | del(.implementation_progress.segment_branch, .implementation_progress.diff_base,
+                .implementation_progress.segment_tasks, .implementation_progress.task_start)
+     else . end)
   | if ($prs | length) > 0 then .implementation_progress.pr_numbers[$s] = $prs else . end
-' "$STATE" > "$TMP" && mv "$TMP" "$STATE" || { rm -f "$TMP"; echo "state.json の更新に失敗" >&2; exit 1; }
+' "$STATE" > "$WORK/state" || { echo "state.json の更新内容を作れませんでした" >&2; exit 1; }
 
+# ---- 1, 2 を置き換える ----
+cp "$WORK/checklist" "$CHECKLIST" && cp "$WORK/state" "$STATE" \
+  || { echo "チェックリスト・state.json の書き込みに失敗（git diff で確かめてください）" >&2; exit 1; }
 log_flow "event=segment_done segment=seg-$K last_task=$LAST_TASK checklist_updated=$CHANGED${PRS:+ prs=$(IFS=,; echo "${PRS[*]}")}"
 
-# ---- 3: 台帳 ----
-if python3 "$(dirname "$0")/group-ledger.py" "$K" --segment --root "$PROJECT_DIR" >/dev/null 2>"$TMP.err"; then :; else
-  echo "警告: 台帳に追記できませんでした（区切りの完了処理は続けます）: $(cat "$TMP.err")" >&2
+# ---- 3: 台帳（警告は成功したときも見せる） ----
+if python3 "$(dirname "$0")/group-ledger.py" "$K" --segment --root "$PROJECT_DIR" >/dev/null 2>"$WORK/ledger.err"; then
+  [ -s "$WORK/ledger.err" ] && echo "警告（台帳）: $(cat "$WORK/ledger.err")" >&2
+else
+  echo "警告: 台帳に追記できませんでした（区切りの完了処理は続けます）: $(cat "$WORK/ledger.err")" >&2
 fi
-rm -f "$TMP.err"
 LEDGER_FILE="doc/process/metrics/review-ledger.jsonl"
 
-# ---- 4: コミット ----
+# ---- 4: コミット（このスクリプトが書いたファイルだけ） ----
 if [ "$COMMIT" = true ]; then
-  (cd "$PROJECT_DIR" && { [ ! -f "$LEDGER_FILE" ] || git add "$LEDGER_FILE"; } \
-    && git add doc/process/task_checklist.md doc/process/state.json \
-    && git commit -q -m "chore: 区切り $K 完了（$TASKS_CSV${PRS:+、PR #$(IFS='#'; echo "${PRS[*]}" | sed 's/#/, #/g')}）" ) \
-    || { echo "コミットに失敗（変更が無い可能性）" >&2; exit 1; }
+  FILES=(doc/process/task_checklist.md doc/process/state.json)
+  [ -f "$PROJECT_DIR/$LEDGER_FILE" ] && FILES+=("$LEDGER_FILE")
+  (cd "$PROJECT_DIR" && git add -- "${FILES[@]}" \
+    && git commit -q -m "chore: 区切り $K 完了（$TASKS_CSV${PRS:+、PR #$(IFS='#'; echo "${PRS[*]}" | sed 's/#/, #/g')}）" -- "${FILES[@]}" ) \
+    || { echo "コミットに失敗" >&2; exit 1; }
 fi
 
 echo "区切り $K 完了: チェックリスト ${CHANGED} 行更新（最後のタスク ${LAST_TASK}）、state.json 更新${PRS:+、PR ${PRS[*]}}$( [ "$COMMIT" = true ] && echo '、コミット済み')"

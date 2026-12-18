@@ -102,6 +102,34 @@ assert_contains "spec は read-only" "$args" "-s read-only"
 assert_contains "モデルを指定できる" "$args" "-m gpt-test"
 case "$args" in *model_reasoning_effort*) fail "EFFORT が空なら渡さない" ;; *) ok "EFFORT が空なら渡さない" ;; esac
 
+echo "== whole: 全体レビューの読み手（read-only・判定を足さない・後始末しない）"
+repo="$(new_repo whole)"
+export FAKE_CODEX_ACTION='printf "left\n" > left-by-reader.txt'   # read-only の想定だが、残っても消さない（自分の作業ファイルを守る）
+export FAKE_CODEX_REPLY='{"chunk":2,"files_read":3,"lines_read":120,"summary":"s","findings":[{"severity":"critical","category":"bug","file":"app/a.py","line":3,"problem":"p","scenario":"s","confidence":"high","verified":false,"verification":""}],"design_notes":[],"inventory":{"http":[],"retry":[],"deadline":[],"escape":[],"config":[],"client":[],"clock":[]}}'
+job="$("$REVIEW" start whole "$repo" "$WORK/prompt.md" "$WORK/out/whole.json")"; assert_eq "whole の start は 0" "$?" 0
+out="$("$REVIEW" wait "$job" 30)"; assert_eq "whole の wait は 0" "$?" 0
+assert_contains "指摘の件数を出す（status は -）" "$out" "status=- 指摘=1 件"
+assert_eq "status を足さない" "$(jq 'has("status")' "$WORK/out/whole.json")" "false"
+assert_eq "engine を書く" "$(jq -r .engine "$WORK/out/whole.json")" "codex"
+assert_eq "棚卸しをそのまま残す" "$(jq -c '.inventory | keys | length' "$WORK/out/whole.json")" "7"
+assert_eq "作業ツリーを戻さない" "$(cat "$repo/left-by-reader.txt" 2>/dev/null)" "left"
+args="$(cat "$FAKE_CODEX_ARGS")"
+assert_contains "whole は read-only" "$args" "-s read-only"
+assert_contains "whole のスキーマを渡す" "$args" "schema-whole-review.json"
+case "$args" in *network_access*) fail "whole はネットワークを開けない" ;; *) ok "whole はネットワークを開けない" ;; esac
+assert_contains "whole の前置きを付ける" "$(cat "$FAKE_CODEX_ARGS.stdin")" "全体レビューの読み手"
+unset FAKE_CODEX_ACTION
+export FAKE_CODEX_REPLY='{"chunk":1,"status":"approved"}'
+job="$("$REVIEW" start whole "$repo" "$WORK/prompt.md" "$WORK/out/whole-bad.json")"
+out="$("$REVIEW" wait "$job" 30)"; assert_eq "findings が無ければ 4" "$?" 4
+assert_contains "理由を出す" "$out" "揃っていない"
+export FAKE_CODEX_REPLY='{"findings":[]}'
+job="$("$REVIEW" start whole "$repo" "$WORK/prompt.md" "$WORK/out/whole-bad2.json")"
+out="$("$REVIEW" wait "$job" 30)"; assert_eq "findings だけで chunk・読んだ量・棚卸しが無ければ 4" "$?" 4
+export FAKE_CODEX_REPLY='{"chunk":1.5,"files_read":1,"lines_read":1,"summary":"s","findings":[],"design_notes":[],"inventory":{}}'
+job="$("$REVIEW" start whole "$repo" "$WORK/prompt.md" "$WORK/out/whole-bad3.json")"
+out="$("$REVIEW" wait "$job" 30)"; assert_eq "chunk が整数でない・棚卸しの分類が無ければ 4" "$?" 4
+
 echo "== 失敗"
 export FAKE_CODEX_REPLY='{"reviewer":"x","status":"approved","findings":[],"checked_rules":[],"uncertainty_verdicts":[]}'
 job="$(FAKE_CODEX_EXIT=1 "$REVIEW" start impl "$repo" "$WORK/prompt.md" "$WORK/out/fail.json")"

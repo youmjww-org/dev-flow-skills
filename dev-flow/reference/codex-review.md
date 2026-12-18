@@ -33,7 +33,7 @@ codex でも Claude でも、レビュアーに渡すプロンプト（`prompts/
 ## 起動と待ち方
 
 1. 置換済みのレビュアープロンプトを Write でファイルに書く: `doc/process/reviews/prompts/{レビュー結果と同じ名前}.md`（例 `group-2-dev-app-r1.md`、`spec-test-spec-reviewer-r1.md`）
-2. 起動する。種別は implementation が `impl`（cwd はレビュー対象の worktree）、統合検証で生き残った変異の仕分けが `mutants`（cwd は int worktree）、spec が `spec`（cwd はメインの作業ディレクトリ）
+2. 起動する。種別は implementation が `impl`（cwd はレビュー対象の worktree）、統合検証で生き残った変異の仕分けが `mutants`（cwd は int worktree）、spec が `spec`（cwd はメインの作業ディレクトリ）、solo の compliance の全体レビューの読み手が `whole`（cwd はメインの作業ディレクトリ。read-only で判定を持たないので、`wait` は `status` を足さず作業ツリーも戻さない。`dev-flow/reference/solo.md`「compliance」）。solo の区切りのレビューは `impl` で、cwd は `ensure-worktree.sh int … seg-{K}` で切り出した作業ツリー（`dev-flow-implementation/reference/solo.md`「レビュー」）
 
    ```bash
    ~/.claude/skills/dev-flow/codex/review.sh start impl {worktree} doc/process/reviews/prompts/group-2-dev-app-r1.md doc/process/reviews/group-2-dev-app-r1.json

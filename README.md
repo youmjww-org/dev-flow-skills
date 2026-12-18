@@ -32,6 +32,12 @@ codex login
 /dev-flow --profile=cost 小さな修正をしたい
 ```
 
+エージェントの受け渡しを減らしたいときは `--profile=solo` を付けます。オーケストレーターがステージの中の作業もすべて自分で行い、implementation ではグループを作らずにタスクを上から順に実装して、エージェントが決めた区切りごとに PR にします。レビューだけは Codex に任せます（`dev-flow/reference/solo.md`）。
+
+```
+/dev-flow --profile=solo 新機能を実装したい
+```
+
 各ステージが完了したら `/dev-flow` を再実行するだけで次ステージへ進みます。状態は `doc/process/state.json` に保存されるため、セッションをまたいでも継続できます。
 
 ---
@@ -439,6 +445,7 @@ dev-flow-skills/
 │   ├── SKILL.md                    # 状態管理・ステージ遷移（判断と手順の骨格だけ）
 │   ├── reference/
 │   │   ├── profiles.md             # quality / cost の役割ごとのモデル・待ち時間
+│   │   ├── solo.md                 # solo プロファイル（1 つのエージェントで通す）のステージごとの読み替え
 │   │   ├── cost-mode.md            # cost でのステージエージェント起動（対応表・起動テンプレート・Plan Repair）
 │   │   ├── hooks-and-merge.md      # hook 一覧・PR マージの分担・自動マージ条件
 │   │   ├── help.md / manual.md     # --help / --man の表示内容
@@ -472,6 +479,7 @@ dev-flow-skills/
 ├── dev-flow-implementation/        # 4. implementation
 │   ├── SKILL.md                    # 実装オーケストレーター
 │   ├── reference/
+│   │   ├── solo.md                 # solo プロファイルの implementation（順に実装・区切りごとに PR・チェックリストの形）
 │   │   ├── plan-repair.md          # Plan Repair フロー詳細手順
 │   │   ├── recovery.md             # state.json とリモートの乖離からの復旧
 │   │   ├── integration-check.md    # STEP C.5 Dev + QA 統合検証の手順
@@ -482,11 +490,13 @@ dev-flow-skills/
 │   ├── scripts/
 │   │   ├── ensure-worktree.sh      # STEP A worktree 作成と依存物・.env の準備
 │   │   ├── mutate-diff.py          # STEP C.5 独立ミューテーション（変更行に道具が変異を入れる）
-│   │   └── repeat-bypass.sh        # STEP D もぐら叩きの検知（確かめた迂回が同じ部品で続いたか）
+│   │   ├── repeat-bypass.sh        # STEP D もぐら叩きの検知（確かめた迂回が同じ部品で続いたか）
+│   │   └── test-drift.sh           # solo: 実装の後でテストの期待値を書き換えたコミットの洗い出し
 │   └── prompts/                    # エージェントプロンプト（{TEAM} で App / Infra を切り替える）
 │       ├── dev.md                  # Dev implementer（App / Infra 共通。設計判断の記録・JSON通知）
 │       ├── qa.md                   # QA implementer（App / Infra 共通。JSON通知）
 │       ├── reviewer-dev.md         # Dev レビュアー（懐疑的レビュー・差分中心）
+│       ├── reviewer-solo.md        # solo の区切りのレビュアー（Dev / QA の観点を連結して読み替える）
 │       ├── reviewer-qa.md          # QA レビュアー（素朴な質問・TC 網羅）
 │       └── reviewer-mutants.md     # 統合検証で生き残った変異の仕分け
 ├── dev-flow-test/                  # 5. test
@@ -521,6 +531,8 @@ dev-flow-skills/
 | implementation レビュー | dev-flow-implementation | Codex（使えなければ Opus）。Dev と QA を同時に | Codex（Dev と QA を同時に。使えなければ Opus で Dev → QA の直列） |
 | test | dev-flow-test | Opus（最大 5 回） | Haiku → Sonnet（自動昇格） |
 | compliance | dev-flow-compliance | Opus | Opus |
+
+solo（`--profile=solo`）はオーケストレーター（Opus）だけで動き、上の子を起動しない。レビュー（spec・区切りごと）と全体レビューの読み手は Codex（使えなければ spec は自分で見直し、implementation は Opus のレビュアーを 1 つ、全体レビューは飛ばす）。
 
 ### 生成物一覧
 

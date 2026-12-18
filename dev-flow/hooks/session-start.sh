@@ -25,11 +25,12 @@ else
 fi
 
 # implementation で人間マージ待ちの PR があれば状態を表示（非ブロッキング再入の入口）
+# キーは quality / cost ではグループ（group-N）、solo では区切り（seg-K）
 if [ "$STAGE" = "implementation" ] && [ "$(state_get '.implementation_progress.pr_numbers | length')" != "" ]; then
   PENDING="$(jq -r '
     .implementation_progress as $p
     | ($p.pr_numbers // {}) | to_entries[]
-    | select(.key as $g | ($p.completed_groups // []) | index($g) | not)
+    | select(.key as $g | (($p.completed_groups // []) + ($p.completed_segments // [])) | index($g) | not)
     | .key as $g | (.value | if type == "array" then .[] else . end) | select(. != null)
     | "\($g) \(.)"' "$STATE" 2>/dev/null)"
   if [ -n "$PENDING" ]; then

@@ -18,6 +18,8 @@ disable-model-invocation: true
 | `mini` | implementation 中の Plan Repair 時（差分修正のみ） | `"plan_repair"` | `stage-plan-repair-agent` |
 | `lite` | `kind = "fix"` / `"refactor"`（ドキュメント整合性は変わらない前提で、実装タスクだけ切る） | `"consistency"` + `kind` が `fix` / `refactor` | `stage-consistency-agent` |
 
+**`profile == "solo"` のとき:** エージェントを起動せず、各 STEP のプロンプトを自分で実行する。STEP 4 のチェックリストはグループと `depends_on` の無い「順序付きのタスクの一覧」で書き（`dev-flow-implementation/reference/solo.md`「チェックリストの形」）、スペックキャッシュは作らない。詳細は `dev-flow/reference/solo.md`「consistency」。以下の `lite` / 小さい change / `mini` の説明は、「グループ」を「タスク」と読み替えて当てはめる。
+
 **`lite` モードの動作（kind = fix / refactor）:**
 - STEP 0〜3（Impact Analysis・ID 整合性・整合性チェック・カバレッジ行列）はスキップ
 - STEP 4 の checklist-writer に次を渡して **1 グループだけ**のチェックリストを生成させる：
@@ -220,4 +222,4 @@ git commit -m "docs: freeze specifications"
 設計凍結コミット後、以下を実行：
 
 1. `doc/process/state.json` を更新（`next_stage` を `"implementation"` に）
-2. 人間に「consistency 完了。次は `/dev-flow` を実行して implementation（並列実装）に進んでください」と通知
+2. 人間に「consistency 完了。次は `/dev-flow` を実行して implementation（並列実装。solo では順に実装）に進んでください」と通知

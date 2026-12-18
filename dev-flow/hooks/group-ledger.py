@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """グループのレビュー結果と implementer の完了 JSON の要点を、git で追跡する台帳に 1 行ずつ足す。
 
-使い方: group-ledger.py <N> [--root DIR]
+使い方: group-ledger.py <N> [--root DIR] [--segment]
 
 implementation STEP H で mark-group-done.sh から呼ばれる（hook ではない）。
+--segment は solo プロファイルの区切り N（mark-segment-done.sh から呼ぶ）。読むファイルが
+reviews/seg-{N}-r{K}.json と results/seg-{N}.json に変わる。
 reviews/ と results/ は run の中だけで使う作業ファイルで git では追跡しない（#94）。次の run で同じ
 グループ番号のファイルが上書きされると、レビューで何が見つかったか・何往復したかが後から分からなくなる。
 dev-flow 自体の改修（どの仕組みが効いているか）を記録から判断できるよう、要点だけをここに残す。
@@ -30,6 +32,9 @@ SEVERITIES = ("blocker", "major", "minor", "info")
 # group-102-dev-app-r3.json / group-5-p2-qa-app-r1.json（QA の part は {GROUP_N} = N-pK）
 REVIEW_RE = re.compile(r"^group-(?P<g>\d+)(?:-p(?P<p>\d+))?-(?P<role>dev|qa|mut)-(?P<team>app|infra)-r(?P<r>\d+)\.json$")
 RESULT_RE = re.compile(r"^group-(?P<g>\d+)(?:-p(?P<p>\d+))?-(?P<role>dev|qa)-(?P<team>app|infra)\.json$")
+# solo プロファイルの区切り（dev-flow-implementation/reference/solo.md）。レビューも完了 JSON も区切りに 1 つ
+SEG_REVIEW_RE = re.compile(r"^seg-(?P<g>\d+)-r(?P<r>\d+)\.json$")
+SEG_RESULT_RE = re.compile(r"^seg-(?P<g>\d+)\.json$")
 
 
 def parse_ts(s):
@@ -144,9 +149,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("group")
     ap.add_argument("--root", type=Path, default=Path.cwd())
+    ap.add_argument("--segment", action="store_true", help="solo プロファイルの区切りの番号として読む")
     args = ap.parse_args()
+    label = "区切り" if args.segment else "グループ"
     if not args.group.isdigit():
-        sys.exit(f"グループ番号は整数で指定してください: {args.group}")
+        sys.exit(f"{label}番号は整数で指定してください: {args.group}")
 
     process = args.root / "doc/process"
     state = load_json(process / "state.json")
@@ -168,11 +175,17 @@ def main():
             seen.add((e.get("run"), e.get("source")))
 
     rows = []
-    for kind, pattern in (("reviews", REVIEW_RE), ("results", RESULT_RE)):
+    if args.segment:
+        sources = (("reviews", SEG_REVIEW_RE, f"seg-{args.group}-r*.json"),
+                   ("results", SEG_RESULT_RE, f"seg-{args.group}.json"))
+    else:
+        sources = (("reviews", REVIEW_RE, f"group-{args.group}-*.json"),
+                   ("results", RESULT_RE, f"group-{args.group}-*.json"))
+    for kind, pattern, glob in sources:
         d = process / kind
         if not d.is_dir():
             continue
-        for p in sorted(d.glob(f"group-{args.group}-*.json")):
+        for p in sorted(d.glob(glob)):
             m = pattern.match(p.name)
             if not m or m.group("g") != args.group:
                 continue
@@ -186,15 +199,19 @@ def main():
             if not isinstance(data, dict):
                 print(f"読めないので飛ばす: {source}", file=sys.stderr)
                 continue
-            row = {
-                "run": run,
-                "kind": state.get("kind"),
-                "source": source,
-                "group": args.group,
-                "part": int(m.group("p")) if m.group("p") else None,
-                "role": m.group("role"),
-                "team": m.group("team"),
-            }
+            if args.segment:
+                row = {"run": run, "kind": state.get("kind"), "source": source,
+                       "profile": "solo", "segment": args.group, "role": "solo"}
+            else:
+                row = {
+                    "run": run,
+                    "kind": state.get("kind"),
+                    "source": source,
+                    "group": args.group,
+                    "part": int(m.group("p")) if m.group("p") else None,
+                    "role": m.group("role"),
+                    "team": m.group("team"),
+                }
             if kind == "reviews":
                 row["round"] = int(m.group("r"))
                 row.update(review_row(data))
@@ -209,7 +226,7 @@ def main():
             for row in rows:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
     reviews = sum(1 for r in rows if r["type"] == "review")
-    print(f"台帳: グループ {args.group} のレビュー {reviews} 件・完了 JSON {len(rows) - reviews} 件を追記（{LEDGER}）")
+    print(f"台帳: {label} {args.group} のレビュー {reviews} 件・完了 JSON {len(rows) - reviews} 件を追記（{LEDGER}）")
 
 
 if __name__ == "__main__":

@@ -9,6 +9,8 @@ disable-model-invocation: true
 
 # Stage 5/6 test: テスト実行
 
+**`profile == "solo"` のとき:** この SKILL.md でエージェント（`Agent`）を起動する箇所は、そのプロンプトの手順を自分で実行する（codex で動かすレビュー・読み手はそのまま codex）。読み替えは `dev-flow/reference/solo.md`「test」。
+
 ## 入力
 
 状態ファイル `doc/process/state.json` から読み込み：

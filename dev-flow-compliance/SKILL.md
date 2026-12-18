@@ -9,6 +9,8 @@ disable-model-invocation: true
 
 # Stage 6/6 compliance: ドキュメント準拠チェックと完了報告
 
+**`profile == "solo"` のとき:** STEP 2 の準拠チェックと STEP 2.5 のまとめ役は、プロンプトの手順を自分で実行する。STEP 2.5 の読み手は Agent ではなく codex（`review.sh start whole`）で動かす。読み替えは `dev-flow/reference/solo.md`「compliance」。
+
 ## 入力
 
 状態ファイル `doc/process/state.json` から読み込み：

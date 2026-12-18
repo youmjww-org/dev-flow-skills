@@ -4,11 +4,12 @@
 #
 #   review.sh available
 #       codex でレビューできるか。0: できる / 3: できない（理由を 1 行出す）
-#   review.sh start <impl|spec|mutants> <cwd> <prompt-file> <out-json>
+#   review.sh start <impl|spec|mutants|whole> <cwd> <prompt-file> <out-json>
 #       バックグラウンドで codex exec を起動し、ジョブディレクトリのパスを 1 行出す
 #       impl: implementation の Dev / QA レビュー（cwd は worktree。workspace-write でテストを実行できる）
 #       spec: spec の reviewer（cwd はメインの作業ディレクトリ。read-only）
 #       mutants: 統合検証で生き残った変異の仕分け（cwd は int worktree。impl と同じ扱い）
+#       whole: compliance の全体レビューの読み手（solo プロファイル。cwd はメインの作業ディレクトリ。read-only）
 #   review.sh wait <job-dir> [秒（既定 540）]
 #       終わるまで待つ。0: 完了（out-json を書いた）/ 124: まだ動いている（もう一度 wait する）/
 #       4: 失敗（理由を出す。Claude のレビュアーに切り替える）
@@ -60,6 +61,8 @@ cmd_start() {
     spec) mode="read-only";       schema="$HERE/schema-spec-review.json"; preamble="$HERE/preamble-spec.md" ;;
     # 生き残った変異の仕分け（implementation STEP C.5）。変異の再現でファイルを一時的に書くので impl と同じ扱い
     mutants) mode="workspace-write"; schema="$HERE/schema-mutants-review.json"; preamble="$HERE/preamble-impl.md" ;;
+    # 全体レビューの束の読み手（dev-flow-compliance STEP 2.5、solo のとき）。判定ではなく指摘と棚卸しを返す
+    whole) mode="read-only";       schema="$HERE/schema-whole-review.json"; preamble="$HERE/preamble-whole.md" ;;
     *) usage ;;
   esac
   [ -d "$cwd" ] || die "cwd が無い: $cwd"
@@ -78,7 +81,7 @@ cmd_start() {
 
   local args=(exec -C "$cwd" -s "$mode" --ephemeral --skip-git-repo-check --color never
               --output-schema "$schema" -o "$job/last.json")
-  [ "$kind" != spec ] && args+=(-c sandbox_workspace_write.network_access=true)
+  [ "$mode" = workspace-write ] && args+=(-c sandbox_workspace_write.network_access=true)
   [ -n "${DEV_FLOW_CODEX_MODEL:-}" ] && args+=(-m "$DEV_FLOW_CODEX_MODEL")
   local effort="${DEV_FLOW_CODEX_EFFORT-high}"
   [ -n "$effort" ] && args+=(-c "model_reasoning_effort=\"$effort\"")
@@ -140,28 +143,38 @@ cmd_wait() {
 
   kind="$(cat "$job/kind")"
   restored="[]"
-  if [ "$kind" != spec ]; then
-    restored="$(restore_worktree "$job" | jq -R . | jq -sc .)"
-  fi
+  case "$kind" in impl|mutants) restored="$(restore_worktree "$job" | jq -R . | jq -sc .)" ;; esac
 
   code="$(cat "$job/exit")"
   [ "$code" = 124 ] || [ "$code" = 137 ] && die "codex がタイムアウトした（${DEV_FLOW_CODEX_TIMEOUT:-1800} 秒。ログ: $job/log）"
   [ "$code" = 0 ] || die "codex exec が失敗した（exit $code）: $(tail -n 5 "$job/log" | tr '\n' ' ')"
-  jq -e '.status == "approved" or .status == "changes_requested"' "$job/last.json" >/dev/null 2>&1 \
-    || die "最終回答が JSON でない、または status が無い（$job/last.json）"
+  if [ "$kind" = whole ]; then
+    # 出力スキーマの必須項目が揃っているか（codex がスキーマを守らなかったときに、読めていない束を成功扱いにしない）
+    jq -se 'length == 1 and (.[0] | type == "object"
+           and (.findings | type) == "array" and (.summary | type) == "string" and (.design_notes | type) == "array"
+           and ([.chunk, .files_read, .lines_read] | all(type == "number" and . == floor and . >= 0))
+           and ((.inventory | type) == "object"
+                and ([.inventory[("http","retry","deadline","escape","config","client","clock")] | type] | all(. == "array"))))' \
+      "$job/last.json" >/dev/null 2>&1 \
+      || die "最終回答が JSON 1 つでない、またはスキーマの必須項目（findings・summary・design_notes・chunk・files_read・lines_read・inventory の 7 分類）が揃っていない（$job/last.json）"
+  else
+    jq -e '.status == "approved" or .status == "changes_requested"' "$job/last.json" >/dev/null 2>&1 \
+      || die "最終回答が JSON でない、または status が無い（$job/last.json）"
+  fi
 
   # 実際に使われたモデル。codex exec はログの先頭に「model: gpt-…」を出す（設定で固定していないので記録しておく）
   model="$(grep -m1 -E '^model: ' "$job/log" 2>/dev/null | sed -E 's/^model: *//; s/[[:space:]]+$//')"
 
   # blocker / major があるのに approved なら changes_requested に直す（レビュアープロンプトの判定規則）
-  jq --argjson restored "$restored" --arg model "$model" '
-    (if (.findings // []) | any(.severity == "blocker" or .severity == "major")
+  # whole は判定を持たないので status を足さない
+  jq --argjson restored "$restored" --arg model "$model" --arg kind "$kind" '
+    (if $kind != "whole" and ((.findings // []) | any(.severity == "blocker" or .severity == "major"))
      then .status = "changes_requested" else . end)
     + {engine: "codex", restored_files: $restored}
     + (if $model == "" then {} else {model: $model} end)' "$job/last.json" > "$out.tmp" && mv "$out.tmp" "$out" \
     || die "出力を書けない: $out"
 
-  jq -r --arg out "$out" '"done: status=\(.status) 指摘=\((.findings // .issues // []) | length) 件 戻したファイル=\(.restored_files | length) 件 → \($out)"' "$out" \
+  jq -r --arg out "$out" '"done: status=\(.status // "-") 指摘=\((.findings // .issues // []) | length) 件 戻したファイル=\(.restored_files | length) 件 → \($out)"' "$out" \
     | tee "$job/done"
 }
 

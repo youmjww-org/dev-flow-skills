@@ -46,38 +46,64 @@ codex login
 
 ```mermaid
 flowchart TD
-    Start(["/dev-flow タスク説明"])
+    Start(["/dev-flow --kind=… タスク説明"])
+    S0["0. bootstrap<br/>既存コードから as-is 文書を逆生成<br/>（導入時に 1 回）"]
     S1["1. requirements<br/>要件定義"]
-    S2["2. spec<br/>仕様書生成（Claude）<br/>→ レビュー（Codex）"]
-    S3["3. consistency<br/>整合性チェック"]
+    H1{{"人間: 要件定義書の承認"}}
+    S2["2. spec<br/>仕様書生成（Claude）<br/>→ レビュー（Codex）・公式ドキュメント照合"]
+    H2{{"人間: 仕様書のレビュー"}}
+    S3["3. consistency<br/>整合性チェック・タスク分解・設計凍結"]
+    CTX{"文脈が大きすぎる？<br/>（context-guard）"}
+    Clear(["/clear して /dev-flow で再開"])
     S3R["plan_repair<br/>計画修正"]
-    S4["4. implementation<br/>並列実装（Claude）<br/>→ レビュー（Codex）"]
-    S5["5. test<br/>テスト実行"]
-    S6["6. compliance<br/>準拠チェック"]
+    S4["4. implementation<br/>並列実装（Claude）<br/>→ レビュー（Codex）→ PR・条件付き自動マージ"]
+    PD[/"pending_decisions.md<br/>人間の判断待ちを積む"/]
+    S5["5. test<br/>テスト実行（テストは変えずに直す）"]
+    S6["6. compliance<br/>準拠チェック・全体レビュー・完了報告"]
     Done([完了])
 
-    Start --> S1 --> S2 --> S3 --> S4 --> S5 --> S6 --> Done
+    Start -. 未導入の既存プロジェクト .-> S0 -. 確認後に打ち直す .-> Start
+    Start -->|feature / change| S1 --> H1 --> S2
+    Start -->|fix| S2
+    Start -->|refactor| S3
+    S2 -->|feature / change| H2 --> S3
+    S2 -->|fix| S3
+    S3 --> CTX
+    CTX -->|いいえ| S4
+    CTX -->|はい| Clear -.-> S4
+    S4 --> S5 --> S6 --> Done
     S4 -. 計画誤り検出 .-> S3R -.-> S4
+    S4 -. 判断が要る（そのグループだけ保留） .-> PD -. 動かせるグループが尽きたらまとめて質問 .-> S4
 
+    S0:::optional
     S3R:::optional
+    Clear:::optional
     S2:::codex
     S4:::codex
+    H1:::human
+    H2:::human
     classDef optional stroke-dasharray: 5 5
     classDef codex stroke:#10a37f,stroke-width:2px
+    classDef human stroke:#d97706,stroke-width:2px
 ```
 
-> 緑の枠のステージは、Claude が書いたものを Codex がレビューします（Codex が使えなければ Claude がレビュー）。破線の `plan_repair` は implementation 中に計画誤りが見つかったときだけ通る内部サイクルです。incremental モードでは consistency の先頭で Impact Analysis（STEP 0）を実行します。
+> - 最初のステージは kind で決まります（`feature` / `change` → requirements、`fix` → spec、`refactor` → consistency）。人間が確認するのは橙の 2 か所（`feature` / `change` のときだけ）で、`fix` / `refactor` は compliance まで止まらずに進みます
+> - 緑の枠のステージは、Claude が書いたものを Codex がレビューします（Codex が使えなければ Claude がレビュー）
+> - implementation の途中では人間に質問しません。判断が要る事柄は仮に決めて `doc/process/pending_decisions.md` に積み、進めないグループだけを保留にして、動かせるグループが無くなったときにまとめて聞きます
+> - consistency の後に会話の文脈が閾値を超えていたら、implementation に入らずに `/clear` を案内して止まります（hook `context-guard.sh`）
+> - 破線の `plan_repair` は implementation 中に計画誤りが見つかったときだけ通る内部サイクルです。incremental モードでは consistency の先頭で Impact Analysis（STEP 0）を実行します
+> - `--profile=solo` では implementation がグループの並列実装ではなく、タスクを上から順に実装して区切りごとに PR にする流れになります（下の「solo プロファイルの implementation」）
 
 ステージ名は `--from=` の値・`state.json.next_stage`・エージェント名（`stage-<stage>-agent`）・`task_checklist.md` の進捗行で共通です。
 
 | Stage | スキル | 役割 | モデル（cost。quality は下の「モデル構成」） |
 |---|---|---|---|
-| 1. requirements | `/dev-flow-requirements` | 対話で要件深掘り・曖昧表現リント・用語集整備・REQ-NNN 付与 | Opus 4.7 |
+| 1. requirements | `/dev-flow-requirements` | 対話で要件深掘り・曖昧表現リント・用語集整備・REQ-NNN 付与 | Opus |
 | 2. spec | `/dev-flow-spec` | テスト/API/インフラ/モックを並列生成（OpenAPI 3.1.0 / Gherkin） | Haiku（子: Sonnet） |
 | 3. consistency | `/dev-flow-consistency` | Impact Analysis（incremental のみ）・ID整合性・カバレッジ行列・DAG分類・設計凍結 | Haiku（子: Opus / Sonnet） |
 | 4. implementation | `/dev-flow-implementation` | DAG依存解決・並列実装・設計判断の記録・Plan Repair | Sonnet → Opus |
 | 5. test | `/dev-flow-test` | 自動モデル昇格でテスト全通過 | Haiku → Sonnet |
-| 6. compliance | `/dev-flow-compliance` | カバレッジ行列で機械検証・全体レビュー（束に分けて全行を読む）・完了報告 | Opus 4.7 |
+| 6. compliance | `/dev-flow-compliance` | カバレッジ行列で機械検証・全体レビュー（束に分けて全行を読む）・完了報告 | Opus |
 
 ---
 
@@ -310,7 +336,7 @@ consistency でタスクを影響範囲に基づいて自動分類し、implemen
 
 #### DAG 依存実行
 
-チェックリストの各グループに `depends_on` フィールドを設定することで、グループ間の依存関係を宣言的に管理します。`depends_on` が空のグループは即時並列実行、依存先が完了したグループは順次解放されます。
+チェックリストの各グループに `depends_on` フィールドを設定することで、グループ間の依存関係を宣言的に管理します。`depends_on` が空のグループは即時並列実行、依存先が完了したグループは順次解放されます。依存先のレビューが承認されて PR を作った時点で後続グループを**先行開始**し（依存先の CI〜マージを待たない）、後続の PR は依存先がすべてマージされてから作ります。
 
 ```mermaid
 flowchart TD
@@ -337,7 +363,7 @@ flowchart TD
 
     Start --> G1
     Start --> G2
-    G1 -- group-1 完了後 --> G3
+    G1 -- "group-1 の PR 作成後に先行開始<br/>（group-3 の PR は group-1 のマージ後）" --> G3
 
     G1 --> Merge([完了グループから順次マージ])
     G2 --> Merge
@@ -400,23 +426,29 @@ flowchart TD
         Dev["Dev implementer<br/>dev/app-group-N"]
         QA["QA implementer<br/>qa/app-group-N"]
     end
-    IC["統合検証<br/>Dev を QA worktree に検証マージしてテスト"]
+    IC["統合検証（レビューと並行）<br/>int worktree で Dev と QA を合わせてテスト・独立ミューテーション"]
     subgraph Rev["レビュー（Codex。Dev と QA を同時に）"]
         direction LR
         DR["Dev レビュー<br/>懐疑的観点"]
         QR["QA レビュー<br/>素朴質問観点"]
     end
     RevC["Claude でレビュー"]
+    MT["生き残った変異の仕分け<br/>Codex（生き残りがあるときだけ・1 グループ 2 回まで）"]
     Judge{"blocker / major<br/>はある？"}
     Fix["同じ implementer が修正<br/>最大 3 回"]
     PR(["PR 作成 → 条件付き自動マージ"])
 
-    Impl --> IC --> Rev --> Judge
+    Impl --> IC
+    Impl --> Rev
+    IC -. 独立ミューテーションで生き残り .-> MT --> Judge
+    IC --> Judge
+    Rev --> Judge
     Rev -. "失敗・タイムアウト（そのレビューだけ）" .-> RevC --> Judge
     Judge -->|"ある（findings を JSON のまま渡す）"| Fix
-    Fix -->|再レビュー| Rev
-    Judge -->|ない| PR
+    Fix -->|再レビューと統合検証をやり直す| Rev
+    Judge -->|"ない（最後の修正より後の統合検証も通過）"| PR
     Rev:::codex
+    MT:::codex
     classDef codex stroke:#10a37f,stroke-width:2px
 ```
 
@@ -427,6 +459,37 @@ flowchart TD
 - モデルは Codex の既定（2026-10 時点で GPT-6.1-Sol）を推論 `high` で使います。`DEV_FLOW_CODEX_MODEL` / `DEV_FLOW_CODEX_EFFORT` で変えられます
 
 導入前に、sandbox プロジェクトの同じ差分（PATCH エンドポイント追加の Dev 実装）を同じプロンプトで比べました。Codex は、元の run で Opus が major として挙げた 2 件（関数の複雑度の超過・SQL の重複）を major として挙げて差し戻しました。同じ差分を Opus に 2 回レビューさせると、どちらも承認し、この 2 件は見逃すか minor に下げていました。所要時間は Codex が約 5 分、Opus が約 1 分です。細かい設計上の気づきは Opus のほうが多く出しました。
+
+#### solo プロファイルの implementation
+
+`--profile=solo` では implementer もレビュアーのサブエージェントも起動せず、オーケストレーターがチェックリストのタスクを上から順に実装します。Dev と QA の独立の代わりにタスクごとに仕様テストを先にコミットし、エージェントが決めた区切りごとに Codex が 1 回レビューして PR にします（`dev-flow-implementation/reference/solo.md`）。
+
+```mermaid
+flowchart TD
+    Seg(["区切りを始める<br/>dev/seg-K を切る"])
+    Task["次のタスク（上から順）"]
+    Red["TC の仕様テストを先にコミット<br/>（実装が無いので落ちることを確認）"]
+    Green["実装して全テストを通す<br/>（テストは実装に合わせない）"]
+    Cut{"ここで区切る？<br/>600 行超・Infra→App の境目・<br/>機能が通った・残りなし など"}
+    Finish["区切りを仕上げる<br/>全テスト・カバレッジ・ミューテーション・<br/>test-drift.sh・セルフレビュー"]
+    Rev["レビュー（Codex で 1 回）<br/>reviewer-solo = Dev + QA の観点"]
+    Fix["自分で直す<br/>最大 3 回"]
+    PR(["PR 作成 → 条件付き自動マージ"])
+    CTX{"文脈が大きすぎる？"}
+    Stop(["/clear して /dev-flow で再開"])
+
+    Seg --> Task --> Red --> Green --> Cut
+    Cut -->|いいえ| Task
+    Cut -->|はい| Finish --> Rev
+    Rev -->|changes_requested| Fix --> Finish
+    Rev -->|approved| PR --> CTX
+    CTX -->|いいえ・タスクが残る| Seg
+    CTX -->|はい| Stop
+    Rev:::codex
+    classDef codex stroke:#10a37f,stroke-width:2px
+```
+
+グループの並列・先行開始が無いので、タスクの多い run は quality より時間がかかることがあります。
 
 #### memory 注入
 

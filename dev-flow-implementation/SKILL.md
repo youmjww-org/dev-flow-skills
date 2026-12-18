@@ -20,6 +20,8 @@ disable-model-invocation: true
 
 モデル・レビューの並列化・待ち時間は `state.json.profile`（無ければ `quality`）で決まる。詳細は `${CLAUDE_SKILL_DIR}/../dev-flow/reference/profiles.md`。このスキルの `model="…"` は、断りが無ければ cost の値として読む。
 
+**`profile == "solo"` のとき:** グループ・worktree・implementer・統合検証を使わない。「チーム種別と層」「STEP 0-a」「STEP 0-c」「グループ実行ループ」「STEP A〜H」の代わりに [reference/solo.md](reference/solo.md) に従う（チェックリストもグループの無い形になっている）。STEP 0-b・「全グループ完了後」・「エラーハンドリング」と、そこから参照される reference はそのまま使う。
+
 ## チーム種別と「層」
 
 グループ見出しの `(Infra)` / `(App)` / `(Cross)` で、そのグループが持つ**層**（`{team}` = `infra` / `app`）が決まる。以下の STEP は層ごとに同じ手順を行う。

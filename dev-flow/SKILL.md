@@ -1,9 +1,9 @@
 ---
 name: dev-flow
-description: AI駆動開発フローのメインオーケストレーター。requirements → spec → consistency → implementation → test → compliance の 6 ステージを順次実行します。既定（quality プロファイル）は速さと正確さを優先し、`--profile=cost` でコスト重視の流れに切り替えます。新機能を要件定義から実装まで一気通貫で自動化したい時、または `doc/process/state.json` から既存フローを継続したい時に使用します。
+description: AI駆動開発フローのメインオーケストレーター。requirements → spec → consistency → implementation → test → compliance の 6 ステージを順次実行します。既定（quality プロファイル）は速さと正確さを優先し、`--profile=cost` でコスト重視の流れ、`--profile=solo` で 1 つのエージェントがすべてを行う流れに切り替えます。新機能を要件定義から実装まで一気通貫で自動化したい時、または `doc/process/state.json` から既存フローを継続したい時に使用します。
 model: opus
 effort: high
-argument-hint: "[--kind=feature|change|fix|refactor] [--profile=quality|cost] [--from=stage] [--bootstrap] [--dry-run] [--help] [--man [topic]] タスク説明"
+argument-hint: "[--kind=feature|change|fix|refactor] [--profile=quality|cost|solo] [--from=stage] [--bootstrap] [--dry-run] [--help] [--man [topic]] タスク説明"
 # allowed-tools はこのスキルを呼び出したターンの親セッションにだけ効く（サブエージェントは親のパーミッションモードを継承する）
 allowed-tools: Read Write Edit Bash Agent SendMessage TaskStop AskUserQuestion
 # コミット・worktree・PR 作成・自動マージまで行う副作用の大きいワークフローなので、起動は人間の /dev-flow に限定する
@@ -32,12 +32,13 @@ disable-model-invocation: true
 |---|---|---|
 | `quality`（既定） | 指定なし / `--profile=quality` | オーケストレーター（このセッション）が各ステージの SKILL.md を全文読んで**直接実行**する。末端の実行者も原則 Opus、昇格ラダー無し |
 | `cost` | `--profile=cost` | ステージごとに `stage-*-agent` を起動して任せる。手順は `${CLAUDE_SKILL_DIR}/reference/cost-mode.md` |
+| `solo` | `--profile=solo` | オーケストレーターがステージの中の作業（writer・implementer・test runner など）も**すべて自分で行う**。implementation はグループを作らず、タスクを上から順に実装して、エージェントが決めた区切りごとに PR にする。レビューだけ Codex。手順は `${CLAUDE_SKILL_DIR}/reference/solo.md` |
 
-フローを始めるときは `${CLAUDE_SKILL_DIR}/reference/profiles.md`（役割ごとのモデル・待ち時間・直接実行するときの注意）を必ず Read する。下流スキル本文の `model="…"` は cost の値なので、quality では profiles.md の quality 列に読み替える。表と違うモデルを使いたいとき（テスト目的・ユーザー指定）は AskUserQuestion で人間に確かめてから変える。
+フローを始めるときは `${CLAUDE_SKILL_DIR}/reference/profiles.md`（役割ごとのモデル・待ち時間・直接実行するときの注意）を必ず Read する。solo では続けて `${CLAUDE_SKILL_DIR}/reference/solo.md` も Read し、下流スキルの「エージェントを起動する」記述をそこの読み替えに従って自分で行う。下流スキル本文の `model="…"` は cost の値なので、quality では profiles.md の quality 列に読み替える。表と違うモデルを使いたいとき（テスト目的・ユーザー指定）は AskUserQuestion で人間に確かめてから変える。
 
-**quality はオーケストレーター自身が Opus であることが前提。** frontmatter の `model` / `effort` は `/dev-flow` を起動したターンにしか効かない。
+**quality と solo はオーケストレーター自身が Opus であることが前提。** frontmatter の `model` / `effort` は `/dev-flow` を起動したターンにしか効かない。
 
-- ステージを始める前に、自分（今このターンを動かしているモデル）が Opus かを確かめる。違えば何も実行せず「quality は Opus 前提です。`/dev-flow` を打ち直すか、`/model opus` に切り替えてから再実行してください（`--profile=cost` なら今のモデルのままでも進められます）」と伝えて終える
+- ステージを始める前に、自分（今このターンを動かしているモデル）が Opus かを確かめる。違えば何も実行せず「quality / solo は Opus 前提です。`/dev-flow` を打ち直すか、`/model opus` に切り替えてから再実行してください（`--profile=cost` なら今のモデルのままでも進められます）」と伝えて終える
 - 人間への質問は AskUserQuestion で行い、同じターンの中で続ける（implementation の途中は聞くタイミングまで積んでおく）。止まるときは「続きは `/dev-flow` で再開してください」と案内する
 
 ## ステージと変更種別
@@ -49,7 +50,7 @@ disable-model-invocation: true
 | 2 | `spec` | テスト定義書・API 仕様書・インフラ仕様書・モック | `dev-flow-spec` |
 | 3 | `consistency` | ID 整合性・カバレッジ行列・タスク分解・設計凍結 | `dev-flow-consistency` |
 | — | `plan_repair` | implementation 中の計画修正（consistency の mini モード） | `dev-flow-consistency` |
-| 4 | `implementation` | worktree・Dev/QA 並列実装・レビュー・PR | `dev-flow-implementation` |
+| 4 | `implementation` | worktree・Dev/QA 並列実装・レビュー・PR（solo は 1 ブランチで順に実装・区切りごとに PR） | `dev-flow-implementation` |
 | 5 | `test` | テスト実行（テストは変えずプロダクションコードを直す） | `dev-flow-test` |
 | 6 | `compliance` | 準拠チェック・完了報告 | `dev-flow-compliance` |
 
@@ -152,7 +153,7 @@ jq -e '[.. | strings | select(test("dev-flow/hooks/"))] | length > 0' "$HOME/.cl
 
 - **TASK**: `--` で始まらない部分
 - **KIND**: `--kind=`（`feature` / `change` / `fix` / `refactor`）。未指定なら STEP 1.5 で決める
-- **PROFILE**: `--profile=`（`quality` / `cost`）。未指定なら state.json の `profile`（進行中 run の再開時）、それも無ければ `quality`
+- **PROFILE**: `--profile=`（`quality` / `cost` / `solo`）。未指定なら state.json の `profile`（進行中 run の再開時）、それも無ければ `quality`
 - **REVIEWER**: `--reviewer=`（`auto` / `claude`）。レビュアー（spec の reviewer・implementation の Dev / QA レビュー）を codex で動かすか。`auto`（既定）は codex が使えれば codex、使えなければ Claude。`claude` は常に Claude。指定されたら `state.json.reviewer_engine` に書く（PROFILE と同じく run の途中でも書き換えてよい）。手順は `/home/proxmox/.claude/skills/dev-flow/reference/codex-review.md`
 - **BOOTSTRAP**: `--bootstrap` があれば STEP 1.5 の判定を飛ばして bootstrap を実行する
 - **FROM**: `--from=`（`requirements` / `spec` / `consistency` / `implementation` / `test` / `compliance`）。`requirements` 以外は state.json が必要。`plan_repair` は指定できない
@@ -169,13 +170,13 @@ jq -e '[.. | strings | select(test("dev-flow/hooks/"))] | length > 0' "$HOME/.cl
   1. requirements: オーケストレーターが直接実行 (opus)  ← 下流スキル: 存在 ✓
   2. spec:         オーケストレーターが直接実行 (opus)  ← 下流スキル: 欠損 ✗  dev-flow-spec/SKILL.md が見つかりません
   ...
-（cost の場合は cost-mode.md の対応表から「stage-spec-agent (haiku)」のように出す）
+（cost の場合は cost-mode.md の対応表から「stage-spec-agent (haiku)」のように出す。solo の場合は「自分で実行 (opus, エージェントなし)」と出し、spec と implementation の行に「レビュー: codex」を添える）
 ✅ 全スキルファイル確認完了 / ❌ 欠損スキルあり。setup.sh を実行してください。
 ```
 
 ### STEP 1.5: 変更種別と開発モードの判定
 
-`--from` 指定時、または state.json の `next_stage` が `completed` 以外（進行中）のときは飛ばす。ただし `--profile=` / `--reviewer=` が明示されていて state.json と違えば `profile` / `reviewer_engine` だけ書き換える。
+`--from` 指定時、または state.json の `next_stage` が `completed` 以外（進行中）のときは飛ばす。ただし `--profile=` / `--reviewer=` が明示されていて state.json と違えば `profile` / `reviewer_engine` だけ書き換える。ただし `solo` と `quality` / `cost` の間の切り替えで、`--from` が無く `next_stage` が `implementation` か `plan_repair` のとき（チェックリストの形が違う。solo はグループが無い）は書き換えず、「solo との切り替えはチェックリストを作り直す必要があります。`/dev-flow --profile=… --from=consistency` で再実行してください」と伝えて終える。
 
 1. 「実装コードの有無」が `0` → `kind = "feature"`, `mode = "full"`（KIND が `feature` 以外なら「実装コードが無いので feature として扱う」と伝える）
 2. `1` 以上のとき：
@@ -216,11 +217,13 @@ jq -e '[.. | strings | select(test("dev-flow/hooks/"))] | length > 0' "$HOME/.cl
 
 **cost（`--profile=cost`）**: `${CLAUDE_SKILL_DIR}/reference/cost-mode.md` を Read し、その対応表のエージェントを起動する。
 
-**並列化**: requirements〜consistency と test〜compliance は直列。implementation はグループ間を並列にできる（implementation の手順内で `run_in_background=true`、完了通知で管理）。quality では同じグループの Dev レビューと QA レビューも同時に起動する。Agent Teams（`TeamCreate` / `team_name`）は使わない。
+**solo（`--profile=solo`）**: quality の 1・2・4・5 と同じ（1 の表示は「直接実行 / opus / solo」）。3 の代わりに、`${CLAUDE_SKILL_DIR}/reference/solo.md` の「ステージごとの読み替え」に従い、末端の実行者を起動せずに自分で行う。implementation は SKILL.md を Read したうえで `dev-flow-implementation/reference/solo.md` の手順で進める。
+
+**並列化**: requirements〜consistency と test〜compliance は直列。solo は implementation も直列（codex のレビューだけが並行して動く）。implementation はグループ間を並列にできる（implementation の手順内で `run_in_background=true`、完了通知で管理）。quality では同じグループの Dev レビューと QA レビューも同時に起動する。Agent Teams（`TeamCreate` / `team_name`）は使わない。
 
 ### STEP 5: 完了と次のステージ
 
-1. implementation のグループ完了通知では、`check-result.sh` の判定で進める（`needs_human_review = true` や `uncertainty_points` はレビュアーに 1 件ずつ判定させる。implementation STEP D）。`confidence < 0.5`、またはレビュアーが `needs_human` と判定した uncertainty があれば、その場では聞かずに `pending_decisions.md` に積む（implementation「グループ実行ループ」）
+1. （solo には完了通知が無いので飛ばす）implementation のグループ完了通知では、`check-result.sh` の判定で進める（`needs_human_review = true` や `uncertainty_points` はレビュアーに 1 件ずつ判定させる。implementation STEP D）。`confidence < 0.5`、またはレビュアーが `needs_human` と判定した uncertainty があれば、その場では聞かずに `pending_decisions.md` に積む（implementation「グループ実行ループ」）
 2. 「✓ {stage} 完了」と一行表示する。チェックリストのステージ進捗は hook が同期する（未導入なら `[ ]` → `[x]` を自分で）
 3. 次の動作：
 

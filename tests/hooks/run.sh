@@ -501,6 +501,109 @@ assert_eq "  冪等（2 回目は追記しない）" "$(wc -l < "$L" | tr -d ' '
 rm -rf "$dir"
 
 # ---------------------------------------------------------------------------
+# mark-segment-done.sh（solo プロファイル）
+# ---------------------------------------------------------------------------
+section "mark-segment-done.sh（solo）"
+dir="$(new_project)"
+(cd "$dir" && git init -q && git config user.email t@example.com && git config user.name t)
+cat > "$dir/doc/process/task_checklist.md" <<'EOF'
+# タスクチェックリスト
+
+## ステージ進捗
+
+- [ ] 4. implementation: 実装（solo）
+
+## 実装タスク（上から順に処理する）
+
+- [ ] T-01 [App] 基盤
+- [ ] T-02 [App] 登録 API（REQ-001 / TC-001）
+- [ ] T-03 [Infra] バケット
+- [ ] T-10 [App] 後のタスク
+EOF
+write_state "$dir" implementation '.harness.started_at = "2026-11-01T00:00:00Z" | .kind = "feature" | .profile = "solo" | .implementation_progress = {base_branch: "feature/x", segment: 1, segment_branch: "dev/seg-1", diff_base: "abc", completed_segments: [], last_task: null, pr_numbers: {}, parked_tasks: {}}'
+mkdir -p "$dir/doc/process/reviews" "$dir/doc/process/results"
+cat > "$dir/doc/process/reviews/seg-1-r1.json" <<'JSON'
+{"reviewer": "solo-seg-1", "status": "changes_requested", "engine": "codex", "model": "gpt-6.1-sol",
+ "findings": [{"severity": "blocker", "rule": "test/expected-from-impl", "file": "tests/test_a.py", "line": 3, "problem": "期待値を実装から写した", "fix": "秘密の修正案", "verified_by_execution": false}],
+ "uncertainty_verdicts": []}
+JSON
+echo '{"reviewer": "solo-seg-1", "status": "approved", "engine": "codex", "findings": []}' > "$dir/doc/process/reviews/seg-1-r2.json"
+echo '{"status": "approved", "findings": []}' > "$dir/doc/process/reviews/seg-12-r1.json"   # 別の区切り
+echo '{"status": "approved", "findings": []}' > "$dir/doc/process/reviews/group-1-dev-app-r1.json"   # グループのファイルは読まない
+echo '{"status": "completed", "segment": "seg-1", "confidence": 0.8, "result": {"unit_tests": {"passed": 5, "failed": 0}, "lint": {"exit_code": 0}, "mutation": [{"killed": true}]}}' > "$dir/doc/process/results/seg-1.json"
+(cd "$dir" && git add -A && git commit -qm init)
+out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 1 T-01,T-02 31 2>&1)"; rc=$?
+CL="$dir/doc/process/task_checklist.md"
+assert_eq "正常終了" "$rc" "0"
+assert_contains "  結果を 1 行で出す" "$out" "区切り 1 完了: チェックリスト 2 行更新（最後のタスク T-02）"
+assert_contains "  T-01 が [x]" "$(cat "$CL")" "- [x] T-01 [App] 基盤"
+assert_contains "  T-02 が [x]（括弧の中も保つ）" "$(cat "$CL")" "- [x] T-02 [App] 登録 API（REQ-001 / TC-001）"
+assert_contains "  T-03 は [ ] のまま" "$(cat "$CL")" "- [ ] T-03 [Infra] バケット"
+assert_eq "  completed_segments に追加" "$(jq -c .implementation_progress.completed_segments "$dir/doc/process/state.json")" '["seg-1"]'
+assert_eq "  pr_numbers に配列で記録" "$(jq -c '.implementation_progress.pr_numbers["seg-1"]' "$dir/doc/process/state.json")" '[31]'
+assert_eq "  last_task と次の区切り番号" "$(jq -c '[.implementation_progress.last_task, .implementation_progress.segment]' "$dir/doc/process/state.json")" '["T-02",2]'
+assert_eq "  区切りの途中のフィールドは消す" "$(jq -c '.implementation_progress | has("segment_branch")' "$dir/doc/process/state.json")" "false"
+assert_contains "  コミットされる" "$(cd "$dir" && git log --oneline -1)" "区切り 1 完了（T-01,T-02、PR #31）"
+assert_contains "  flow.log に記録" "$(cat "$dir/doc/process/flow.log")" "event=segment_done segment=seg-1 last_task=T-02"
+L="$dir/doc/process/metrics/review-ledger.jsonl"
+assert_eq "  台帳: この区切りのファイルだけ" "$(jq -r .source "$L" | sort | tr '\n' ' ')" "results/seg-1.json reviews/seg-1-r1.json reviews/seg-1-r2.json "
+assert_eq "  台帳: solo の行（区切り・往復・件数）" "$(jq -c 'select(.source=="reviews/seg-1-r1.json") | [.profile, .segment, .round, .engine, .counts.blocker, .serious[0].rule]' "$L")" '["solo","1",1,"codex",1,"test/expected-from-impl"]'
+assert_eq "  台帳: fix の本文は残さない" "$(grep -c '秘密の修正案' "$L")" "0"
+assert_contains "  台帳もコミットに入る" "$(cd "$dir" && git show --name-only --format= HEAD)" "doc/process/metrics/review-ledger.jsonl"
+out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 1 T-01,T-02 31 --no-commit 2>&1)"; rc=$?
+assert_eq "冪等（2 回目も成功）" "$rc" "0"
+assert_eq "  completed_segments は重複しない" "$(jq -c .implementation_progress.completed_segments "$dir/doc/process/state.json")" '["seg-1"]'
+assert_eq "  台帳も追記しない" "$(wc -l < "$L" | tr -d ' ')" "3"
+assert_eq "  区切り番号は戻らない" "$(jq -c .implementation_progress.segment "$dir/doc/process/state.json")" "2"
+out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 2 T-03,T-99 --no-commit 2>&1)"; rc=$?
+assert_eq "チェックリストに無いタスクは失敗" "$rc" "1"
+assert_contains "  理由を表示" "$out" "チェックリストに無いタスク ID: T-99"
+assert_contains "  失敗したら T-03 も [ ] のまま" "$(cat "$CL")" "- [ ] T-03 [Infra] バケット"
+out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 2 group-3 --no-commit 2>&1)"; rc=$?
+assert_eq "タスク ID の形が違えば失敗" "$rc" "1"
+out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" x T-03 2>&1)"; rc=$?
+assert_eq "区切りの番号が整数でなければ 2" "$rc" "2"
+out="$(cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOKS/mark-segment-done.sh" 2 T-1 --no-commit 2>&1)"; rc=$?
+assert_eq "T-1 は T-10 に一致しない（無いタスク扱い）" "$rc" "1"
+rm -rf "$dir"
+
+# ---------------------------------------------------------------------------
+# test-drift.sh（solo プロファイル）
+# ---------------------------------------------------------------------------
+section "test-drift.sh（solo）"
+DRIFT="$ROOT/dev-flow-implementation/scripts/test-drift.sh"
+dir="$(new_project)"
+(
+  cd "$dir" && git init -q && git config user.email t@example.com && git config user.name t
+  echo base > README.md && git add -A && git commit -qm base
+  mkdir -p tests app doc/test-spec
+  printf 'def test_tc001():\n    assert f() == 3\n' > tests/test_a.py
+  git add -A && git commit -qm "test(app): TC-001 の仕様テスト" -m "Tests: TC-001"
+  printf 'def f():\n    return 3\n' > app/a.py
+  git add -A && git commit -qm "feat(app): f を実装" -m "Implements: REQ-001"
+  printf 'def test_tc002():\n    assert g() == 1\n' > tests/test_b.py           # 新しいテストの追加だけ（出さない）
+  printf 'def test_tc001():\n    assert f() == 3\n\ndef test_more():\n    assert True\n' > tests/test_a.py   # 追記だけ（出さない）
+  git add -A && git commit -qm "test(app): TC-002 の仕様テスト" -m "Tests: TC-002"
+  printf 'def test_tc001():\n    assert f() >= 1\n\ndef test_more():\n    assert True\n' > tests/test_a.py   # 期待値を弱めた
+  git add -A && git commit -qm "test: 期待値を合わせる"
+  echo "- id: TC-001" > doc/test-spec/spec.md                                   # テスト定義書の変更
+  git add -A && git commit -qm "docs: テスト定義書を変える"
+)
+base="$(cd "$dir" && git rev-list --max-parents=0 HEAD)"
+out="$(cd "$dir" && bash "$DRIFT" "$base" 2>&1)"; rc=$?
+assert_eq "正常終了" "$rc" "0"
+assert_contains "期待値を書き換えたコミットを出す" "$out" "tests/test_a.py -1 test: 期待値を合わせる"
+assert_contains "テスト定義書の変更を出す" "$out" "doc/test-spec/spec.md"
+assert_not_contains "実装より前のテストのコミットは出さない" "$out" "TC-001 の仕様テスト"
+assert_not_contains "追加だけのコミットは出さない" "$out" "TC-002 の仕様テスト"
+assert_contains "件数" "$out" "summary: drift 2"
+out="$(cd "$dir" && bash "$DRIFT" "$(cd "$dir" && git rev-parse HEAD~1)" 2>&1)"
+assert_contains "範囲に Implements が無ければ 0 件" "$out" "summary: drift 0"
+out="$(cd "$dir" && bash "$DRIFT" no-such-ref 2>&1)"; rc=$?
+assert_eq "無いコミットは 2" "$rc" "2"
+rm -rf "$dir"
+
+# ---------------------------------------------------------------------------
 # agent-complete.sh
 # ---------------------------------------------------------------------------
 section "agent-complete.sh"
@@ -547,6 +650,10 @@ out="$(run_hook session-start.sh "$dir" '{}')"
 assert_contains "次ステージを表示" "$out" "next_stage=implementation"
 assert_contains "マージ待ち PR を表示（完了グループは除外）" "$out" "group-2: PR #102"
 assert_not_contains "完了グループの PR は表示しない" "$out" "group-1: PR #101"
+write_state "$dir" implementation '.profile = "solo" | .implementation_progress = {completed_segments:["seg-1"], pr_numbers:{"seg-1":[101],"seg-2":[102]}, base_branch:"feature/xxx"}'
+out="$(run_hook session-start.sh "$dir" '{}')"
+assert_contains "solo: マージ待ちの区切りの PR を表示" "$out" "seg-2: PR #102"
+assert_not_contains "solo: 完了した区切りの PR は表示しない" "$out" "seg-1: PR #101"
 
 out="$(run_hook stop-summary.sh "$dir" '{}')"
 assert_empty "flow.log が無ければ stop-summary は沈黙" "$out"

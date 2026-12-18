@@ -1,6 +1,6 @@
 # 実行プロファイル（quality / cost）
 
-dev-flow は 2 つの実行プロファイルを持つ。**既定は `quality`**（速さと正確さを優先し、コストは気にしない）。`/dev-flow --profile=cost ...` を付けたときだけ `cost`（従来のコスト重視の流れ）で動く。
+dev-flow は 3 つの実行プロファイルを持つ。**既定は `quality`**（速さと正確さを優先し、コストは気にしない）。`/dev-flow --profile=cost ...` を付けたときだけ `cost`（従来のコスト重視の流れ）で動く。`/dev-flow --profile=solo ...` は、オーケストレーターがステージの中の作業もすべて自分で行い、レビューだけを Codex に任せる流れで、下の表は使わない（モデルはオーケストレーターの opus だけ。手順は `reference/solo.md`）。
 
 プロファイルは `state.json.profile` に保存し、run の途中で再開したときもその値を使う。`--profile=` を明示した場合は state.json の値を上書きする。`profile` が無い state.json（このファイル導入前の run）は `quality` として扱う。
 

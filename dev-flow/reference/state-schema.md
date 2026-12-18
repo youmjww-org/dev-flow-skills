@@ -99,6 +99,7 @@
 | `implementation_progress.pr_numbers` | 各グループの PR 番号の**配列**（Infra/App は 2 本、Cross は 4 本）。PR 作成後に stage-implementation-agent が書き込む。`completed_groups` に含まれないグループの番号が「マージ待ち」を表す |
 | `implementation_progress.parked_groups` | 人間の判断待ちで保留にしたグループと、`doc/process/pending_decisions.md` の番号。保留グループと、それに `depends_on` でつながるグループは起動しない（`dev-flow-implementation/reference/pending-decisions.md`） |
 | `implementation_progress.early_from` | 依存先のマージ前に始めた（先行開始した）グループと、そのとき取り込んだ未マージの依存先。依存先がすべて `completed_groups` に入るまで PR を作らない |
+| `implementation_progress`（solo） | `profile == "solo"` では形が変わる: `base_branch` / `segment`（次に始める区切りの番号）/ `segment_branch`・`diff_base`（区切りの途中だけ）/ `last_task`（最後にマージしたタスク ID）/ `completed_segments`（`["seg-1", …]`）/ `pr_numbers`（`{"seg-1": [31]}`）/ `parked_tasks`（`{"T-07": ["P-2"]}`）。グループ・worktree・バッチのフィールドは持たない。`completed_segments` と `pr_numbers` は `mark-segment-done.sh` が更新する（`dev-flow-implementation/reference/solo.md`） |
 | `implementation_progress.batches` / `current_batch` | グループが 10 個を超えるときのバッチ分け（最大 8 個ずつ）と、いま実行しているバッチの添字。バッチの区切りで保留中の判断をまとめて聞き、ステージを終える（文脈を空にして次のバッチへ） |
 | `agent_hierarchy` | 階層深さ監視。max_depth=4 を超えたらエスカレーション |
 | `harness` | 再現性メタデータ。requirements 開始時に追加、各ステージ完了時に stage_history を更新 |
